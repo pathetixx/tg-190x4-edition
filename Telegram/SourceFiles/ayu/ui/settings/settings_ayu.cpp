@@ -103,7 +103,6 @@ public:
 		bool active,
 		Fn<void()> callback)
 	: ItemBase(parent, st)
-	, _dummyAction(Ui::CreateChild<QAction>(parent.get()))
 	, _user(user)
 	, _active(active)
 	, _st(st)
@@ -111,6 +110,7 @@ public:
 		setAcceptBoth(true);
 		fitToMenuWidth();
 
+		setText(user->name());
 		_text.setText(_st.itemStyle, user->name());
 		const auto goodWidth = st::defaultWhoRead.nameLeft
 			+ _text.maxWidth()
@@ -127,7 +127,6 @@ public:
 		enableMouseSelecting();
 	}
 
-	not_null<QAction*> action() const override { return _dummyAction; }
 	bool isEnabled() const override { return true; }
 
 protected:
@@ -166,7 +165,6 @@ private:
 			width());
 	}
 
-	const not_null<QAction*> _dummyAction;
 	UserData *_user = nullptr;
 	mutable Ui::PeerUserpicView _userpicView;
 	const bool _active = false;
@@ -184,13 +182,13 @@ public:
 		bool active,
 		Fn<void()> callback)
 	: ItemBase(parent, st)
-	, _dummyAction(Ui::CreateChild<QAction>(parent.get()))
 	, _active(active)
 	, _st(st)
 	, _height(st::defaultWhoRead.photoSkip * 2 + st::defaultWhoRead.photoSize) {
 		setAcceptBoth(true);
 		fitToMenuWidth();
 
+		setText(text);
 		_text.setText(_st.itemStyle, text);
 		const auto goodWidth = st::defaultWhoRead.nameLeft
 			+ _text.maxWidth()
@@ -207,7 +205,6 @@ public:
 		enableMouseSelecting();
 	}
 
-	not_null<QAction*> action() const override { return _dummyAction; }
 	bool isEnabled() const override { return true; }
 
 protected:
@@ -257,7 +254,6 @@ private:
 			width());
 	}
 
-	const not_null<QAction*> _dummyAction;
 	const bool _active = false;
 	const style::Menu &_st;
 	Ui::Text::String _text;
