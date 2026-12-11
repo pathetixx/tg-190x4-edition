@@ -297,7 +297,7 @@ QString SearchRegistry::sectionPath(Type sectionId, bool parentsOnly) const {
 }
 
 QString BuildHelper::title() const {
-	return (*_meta.title)(tr::now);
+	return ResolveSectionTitle(_meta);
 }
 
 std::vector<SearchEntry> BuildHelper::index(
