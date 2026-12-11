@@ -7,9 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/controls/history_view_bottom_controls.h"
 
+#include "api/api_news_feed.h"
 #include "apiwrap.h"
 #include "boxes/star_gift_box.h"
 #include "chat_helpers/message_field.h"
+#include "data/notify/data_notify_settings.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
 #include "data/data_chat_participant_status.h"
@@ -20,18 +22,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_saved_sublist.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
-#include "data/notify/data_notify_settings.h"
+#include "history/view/controls/compose_controls_common.h"
+#include "history/view/controls/history_view_channel_bar.h"
 #include "history/history.h"
 #include "history/history_item_helpers.h"
-#include "history/view/controls/compose_controls_common.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "ui/painter.h"
 #include "ui/text/text_utilities.h"
-#include "ui/ui_utility.h"
 #include "ui/widgets/buttons.h"
 #include "window/section_widget.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 
@@ -102,6 +103,12 @@ void BottomControls::updateReportMessagesText(int selectedCount) {
 			selectedCount,
 			tr::upper)
 		: tr::lng_report_messages_none(tr::now, tr::upper));
+}
+
+void BottomControls::setChannelBarVisit(not_null<QWidget*> list) {
+	if (_joinChannel) {
+		_joinChannel->bindVisit(list);
+	}
 }
 
 void BottomControls::applyPeerUpdate(Data::PeerUpdate::Flags flags) {
@@ -234,11 +241,11 @@ void BottomControls::setupButtons() {
 			this,
 			tr::lng_bot_start(tr::now, tr::upper),
 			st::historyComposeButton);
-		_joinChannel = std::make_unique<Ui::FlatButton>(
+		_joinChannel = std::make_unique<ChannelBarButton>(
 			this,
 			tr::lng_profile_join_channel(tr::now, tr::upper),
 			st::historyComposeButton);
-		_muteUnmute = std::make_unique<Ui::FlatButton>(
+		_muteUnmute = std::make_unique<ChannelBarButton>(
 			this,
 			tr::lng_channel_mute(tr::now, tr::upper),
 			st::historyComposeButton);
@@ -258,10 +265,21 @@ void BottomControls::setupButtons() {
 			_actionRequests.fire(BottomControlsAction::BotStart);
 		});
 		_joinChannel->setClickedCallback([=] {
-			_actionRequests.fire(BottomControlsAction::JoinChannel);
+			const auto show = _controller->uiShow();
+			const auto join = _joinChannel.get();
+			if (!HandleChannelBarClick(join, join, _history, show)) {
+				_actionRequests.fire(BottomControlsAction::JoinChannel);
+			}
 		});
 		_muteUnmute->setClickedCallback([=] {
-			_actionRequests.fire(BottomControlsAction::MuteUnmute);
+			const auto show = _controller->uiShow();
+			if (!HandleChannelBarClick(
+					_muteUnmute.get(),
+					_joinChannel.get(),
+					_history,
+					show)) {
+				_actionRequests.fire(BottomControlsAction::MuteUnmute);
+			}
 		});
 		_reportMessages->setClickedCallback([=] {
 			_actionRequests.fire(BottomControlsAction::Report);
@@ -425,6 +443,14 @@ void BottomControls::setupPeerUpdates() {
 		refreshMuteUnmuteText();
 		updateControlsVisibility();
 	}, lifetime());
+	if (_peer->isBroadcast()) {
+		Api::NewsAvailableValue(
+			&_peer->session()
+		) | rpl::skip(1) | rpl::on_next([=] {
+			refreshJoinChannelText();
+			refreshMuteUnmuteText();
+		}, lifetime());
+	}
 }
 
 void BottomControls::refreshJoinChannelText() {
@@ -432,11 +458,7 @@ void BottomControls::refreshJoinChannelText() {
 		return;
 	}
 	if (const auto channel = _peer->asChannel()) {
-		_joinChannel->setText(Ui::Text::Upper(channel->isBroadcast()
-			? tr::lng_profile_join_channel(tr::now)
-			: (channel->requestToJoin() && !channel->amCreator())
-			? tr::lng_profile_apply_to_join_group(tr::now)
-			: tr::lng_profile_join_group(tr::now)));
+		UpdateJoinBarButton(_joinChannel.get(), channel);
 	}
 }
 
@@ -469,9 +491,7 @@ void BottomControls::refreshMuteUnmuteText() {
 	if (!_muteUnmute) {
 		return;
 	}
-	_muteUnmute->setText(Ui::Text::Upper(_history->muted()
-		? tr::lng_channel_unmute(tr::now)
-		: tr::lng_channel_mute(tr::now)));
+	UpdateMuteBarButton(_muteUnmute.get(), _history);
 }
 
 void BottomControls::refreshGiftToChannelShown() {

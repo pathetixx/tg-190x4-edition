@@ -22,6 +22,8 @@ TRIVIAL = ('{', '}', '};', '', 'return;', 'break;', 'continue;')
 # Scope guards are declared once per block, so copies in different functions
 # are expected.
 SCOPE_GUARD = re.compile(r'^auto \w+ = PainterHighQualityEnabler\(\w+\);$')
+CALL_OR_RETURN = re.compile(r'^(?:return\b|\w+(?:->|\.)\w+\()')
+PARAMETER = re.compile(r'^not_null<[^>]+>\s+\w+,$')
 
 
 def run(*args):
@@ -45,7 +47,9 @@ def interesting(line):
     stripped = line.strip()
     if len(stripped) < 12 or stripped in TRIVIAL:
         return False
-    if SCOPE_GUARD.match(stripped):
+    if (SCOPE_GUARD.match(stripped)
+            or CALL_OR_RETURN.match(stripped)
+            or PARAMETER.match(stripped)):
         return False
     return not (stripped.startswith('//')
                 or stripped.startswith('*')

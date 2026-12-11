@@ -7,10 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/transfer_gift_box.h"
 
-#include "apiwrap.h"
 #include "api/api_cloud_password.h"
 #include "api/api_credits.h"
 #include "api/api_text_entities.h"
+#include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "base/unixtime.h"
 #include "boxes/filters/edit_filter_chats_list.h" // CreatePe...tionSubtitle.
@@ -63,6 +63,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_panel.h"
 #include "wallet/wallet_session.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_boxes.h" // peerListSingleRow.
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
@@ -501,15 +502,6 @@ void ExportOnBlockchain(
 	});
 }
 
-[[nodiscard]] bool ListedGift(
-		const Gram::NftItem &item,
-		const std::shared_ptr<Data::UniqueGift> &gift) {
-	return Wallet::UniqueGiftMatchesAddress(gift, item.address)
-		|| (item.kind == Gram::NftKind::TelegramGift
-			&& !item.key.isEmpty()
-			&& !item.key.compare(gift->slug, Qt::CaseInsensitive));
-}
-
 [[nodiscard]] rpl::producer<TextWithEntities> CollectiblesPathText() {
 	return rpl::single(
 		rpl::empty
@@ -878,7 +870,7 @@ void MoveToWalletBox(
 		-> PaintRoundImageCallback override {
 			const auto toWallet = _toWallet;
 			return [=](
-					Painter &p,
+					QPainter &p,
 					int x,
 					int y,
 					int outerWidth,
@@ -1431,7 +1423,7 @@ object_ptr<Ui::GenericBox> MakeResaleGiftPriceChangeBox(
 }
 
 void PaintGiftMoveUserpic(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -1444,7 +1436,7 @@ void PaintGiftMoveUserpic(
 		{ 0., st::historyPeerSavedMessagesBg->c },
 		{ 1., st::historyPeerSavedMessagesBg2->c }
 	});
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setBrush(bg);
 	p.setPen(Qt::NoPen);
 	p.drawEllipse(x, y, size, size);
@@ -1540,6 +1532,15 @@ TextWithEntities WalletCollectiblesPath() {
 			&st::giftMoveToWalletCollectiblesEmoji,
 			tr::lng_wallet_rows_collectibles(tr::now)),
 		tr::marked);
+}
+
+bool ListedGift(
+		const Gram::NftItem &item,
+		const std::shared_ptr<Data::UniqueGift> &gift) {
+	return Wallet::UniqueGiftMatchesAddress(gift, item.address)
+		|| (item.kind == Gram::NftKind::TelegramGift
+			&& !item.key.isEmpty()
+			&& !item.key.compare(gift->slug, Qt::CaseInsensitive));
 }
 
 void RequestWithGiftPassword(

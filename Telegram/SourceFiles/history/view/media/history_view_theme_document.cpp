@@ -8,45 +8,46 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/media/history_view_theme_document.h"
 
 #include "apiwrap.h"
+#include "base/qthelp_url.h"
 #include "base/unixtime.h"
 #include "boxes/background_preview_box.h"
 #include "boxes/gift_onchain_offer_box.h"
 #include "boxes/star_gift_onchain_withdraw_box.h"
+#include "core/click_handler_types.h"
+#include "core/local_url_handlers.h"
+#include "data/stickers/data_custom_emoji.h"
+#include "data/data_changes.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_click_handler.h"
+#include "data/data_file_origin.h"
+#include "data/data_session.h"
+#include "data/data_wall_paper.h"
+#include "history/view/media/history_view_sticker_player_abstract.h"
+#include "history/view/history_view_cursor_state.h"
+#include "history/view/history_view_element.h"
 #include "history/history.h"
 #include "history/history_gift_onchain_offer.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
-#include "history/view/history_view_element.h"
-#include "history/view/history_view_cursor_state.h"
-#include "history/view/media/history_view_sticker_player_abstract.h"
-#include "data/stickers/data_custom_emoji.h"
-#include "data/data_changes.h"
-#include "data/data_document.h"
-#include "data/data_session.h"
-#include "data/data_document_media.h"
-#include "data/data_file_click_handler.h"
-#include "data/data_file_origin.h"
-#include "data/data_wall_paper.h"
-#include "base/qthelp_url.h"
-#include "core/click_handler_types.h"
-#include "core/local_url_handlers.h"
 #include "info/peer_gifts/info_peer_gifts_common.h"
 #include "lang/lang_keys.h"
 #include "lang/lang_tag.h"
 #include "main/main_session.h"
-#include "ui/text/format_values.h"
-#include "ui/text/text_utilities.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/effects/premium_stars.h"
+#include "ui/text/format_values.h"
+#include "ui/text/text_utilities.h"
 #include "ui/cached_round_corners.h"
 #include "ui/painter.h"
 #include "ui/top_background_gradient.h"
 #include "ui/ui_utility.h"
+#include "window/themes/window_theme.h"
 #include "window/section_widget.h"
 #include "window/window_session_controller.h"
-#include "window/themes/window_theme.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_credits.h"
 
@@ -269,7 +270,7 @@ QSize ThemeDocument::countCurrentSize(int newWidth) {
 	return { newWidth, newHeight };
 }
 
-void ThemeDocument::draw(Painter &p, const PaintContext &context) const {
+void ThemeDocument::draw(QPainter &p, const PaintContext &context) const {
 	if (width() < st::msgPadding.left() + st::msgPadding.right() + 1) return;
 
 	ensureDataMediaCreated();
@@ -312,7 +313,13 @@ void ThemeDocument::draw(Painter &p, const PaintContext &context) const {
 			Ui::FillRoundRect(p, style::rtlrect(statusX - st::msgDateImgPadding.x(), statusY - st::msgDateImgPadding.y(), statusW, statusH, width()), sti->msgDateImgBg, sti->msgDateImgBgCorners);
 			p.setFont(st::normalFont);
 			p.setPen(st->msgDateImgFg());
-			p.drawTextLeft(statusX, statusY, width(), _statusText, statusW - 2 * st::msgDateImgPadding.x());
+			Ui::DrawTextLeft(
+				p,
+				statusX,
+				statusY,
+				width(),
+				_statusText,
+				statusW - 2 * st::msgDateImgPadding.x());
 		}
 		if ((radial || (!loaded && !_data->loading()))
 			&& (_parent->context() != Context::MediaEditor)
@@ -336,7 +343,7 @@ void ThemeDocument::draw(Painter &p, const PaintContext &context) const {
 			p.setOpacity(radialOpacity * p.opacity());
 
 			{
-				PainterHighQualityEnabler hq(p);
+				auto hq = PainterHighQualityEnabler(p);
 				p.drawEllipse(inner);
 			}
 
@@ -630,7 +637,7 @@ ClickHandlerPtr ThemeDocumentBox::createViewLink() {
 }
 
 void ThemeDocumentBox::draw(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		const QRect &geometry) {
 	if (_preview) {
@@ -938,7 +945,7 @@ void GiftServiceBox::cacheUniqueBackground(int width, int height) {
 }
 
 void GiftServiceBox::draw(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		const QRect &geometry) {
 	cacheUniqueBackground(geometry.width(), geometry.height());

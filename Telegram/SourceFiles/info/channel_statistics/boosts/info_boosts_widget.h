@@ -55,6 +55,7 @@ public:
 private:
 	void saveState(not_null<Memento*> memento);
 	void restoreState(not_null<Memento*> memento);
+	void showStoryBoostsRequired();
 
 	std::shared_ptr<ContentMemento> doCreateMemento() override;
 

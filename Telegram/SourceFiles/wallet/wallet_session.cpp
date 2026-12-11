@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/openssl_help.h"
 #include "base/random.h"
 #include "base/unixtime.h"
+#include "core/application.h"
 #include "core/version.h"
 #include "data/components/recent_money_recipients.h"
 #include "data/data_peer_id.h"
@@ -1838,6 +1839,8 @@ void SetDirectedAmount(
 			// Withdrawal by direction, with the date and the amount. That
 			// is exactly the graceful degradation this constructor exists
 			// for, so no lang key is invented for it.
+		}, [&](const MTPDwalletTransactionPeerStaking &data) {
+			ReadStakingAction(result, data.vaction());
 		});
 		if (const auto nft = data.vnft()) {
 			if (auto record = CollectibleFromServer(session, *nft)) {
@@ -2218,6 +2221,11 @@ Session::Session(not_null<Main::Session*> session)
 	vault().protectionChanges() | rpl::on_next([=] {
 		updateDeviceCustodyState(true);
 	}, _lifetime);
+	Core::App().proxyChanges(
+	) | rpl::on_next([=](const Core::Application::ProxyChange &) {
+		_stream->stop();
+		updateStream();
+	}, _lifetime);
 	rpl::merge(
 		_transferWalletIdentityChanges.events(),
 		_custodyUpdates.events()
@@ -2327,6 +2335,7 @@ void Session::setPanel(std::unique_ptr<Ui::SeparatePanel> panel) {
 		_stateApi.request(base::take(_waltBalanceRequestId)).cancel();
 		_waltBalanceRequested = false;
 		_existingWaltBalanceUrl = QString();
+		cancelStakingInfoRequest();
 		_windowSend.operationId.clear();
 	}
 }
@@ -8037,7 +8046,13 @@ void Session::updatePollingState() {
 		_pollTimer.callEach(kPollInterval);
 		pollTick();
 	}
-	if (wanted && (_presence.current() == Presence::Ready)) {
+	updateStream();
+}
+
+void Session::updateStream() {
+	if (_pollTimer.isActive()
+		&& (_presence.current() == Presence::Ready)
+		&& StreamMayConnect()) {
 		_stream->start(_address);
 	} else {
 		_stream->stop();
@@ -8493,6 +8508,7 @@ bool HistoryTransferHidden(const TransferItem &item, int64 minNanos) {
 		|| (item.kind == Kind::PeerTransfer);
 	return transfer
 		&& (item.onchainGift == TransferOnchainGift::None)
+		&& (item.staking == TransferStaking::None)
 		&& TransferMagnitudeBelowMinimum(item.amountNano, minNanos);
 }
 
@@ -9056,7 +9072,6 @@ void Session::previewPrepared(uint64 flight, engine::SendMessageBody body) {
 	const auto own = active.request.identity
 		? active.request.identity->address
 		: QString();
-	const auto total = active.request.args.amountNano;
 	auto request = engine::SendPreviewRequest{ .intent = *active.intent };
 	_engine->run([client, tonConnect, served, request = std::move(request)] {
 		return served
@@ -9075,7 +9090,7 @@ void Session::previewPrepared(uint64 flight, engine::SendMessageBody body) {
 			: FeeResult{ .error = SendError::Failed };
 		if (tonConnect && result.error == SendError::None) {
 			result.emulation = std::make_shared<const TonConnectEmulation>(
-				ParseTonConnectEmulation(preview.emulation, own, total));
+				ParseTonConnectEmulation(preview.emulation, own));
 		}
 		finishPreview(flight, std::move(result));
 	}, [=, this](EngineError error) {
@@ -10018,6 +10033,10 @@ void Session::submitTransfer(
 	} else if (const auto handoff = _submission->tonConnectHandoff) {
 		if (!handoff(QString::fromLatin1(data.normal.toBase64()))) {
 			LOG(("Wallet Error: TON Connect transfer could not be stored."));
+			retireSubmittedTransferRecord(operationId, identity);
+			if (!persistSubmittedTransfers()) {
+				LOG(("Wallet Error: refused transfer handoff remains dirty."));
+			}
 			refuse(SendError::Failed, u"WALLET_TRANSFER_STORAGE_FAILED"_q);
 			return;
 		}

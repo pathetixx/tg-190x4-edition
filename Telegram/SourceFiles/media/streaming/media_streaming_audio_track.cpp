@@ -7,10 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/streaming/media_streaming_audio_track.h"
 
-#include "media/streaming/media_streaming_utility.h"
 #include "media/audio/media_audio.h"
 #include "media/audio/media_child_ffmpeg_loader.h"
 #include "media/player/media_player_instance.h"
+#include "media/streaming/media_streaming_utility.h"
 
 namespace Media {
 namespace Streaming {
@@ -229,7 +229,11 @@ rpl::producer<crl::time> AudioTrack::playPosition() {
 			case State::Pausing:
 			case State::Resuming:
 				if (state.waitingForData) {
+					const auto guard = base::make_weak(this);
 					_waitingForData.fire({});
+					if (!guard) {
+						return;
+					}
 				}
 				_playPosition = std::clamp(
 					crl::time((state.position * 1000 + (state.frequency / 2))

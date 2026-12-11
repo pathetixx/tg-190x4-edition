@@ -7,100 +7,101 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_widget.h"
 
-#include "base/call_delayed.h"
+#include "api/api_authorizations.h"
+#include "api/api_chat_filters.h"
+#include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
+#include "base/call_delayed.h"
 #include "base/options.h"
-#include "dialogs/ui/chat_search_in.h"
-#include "dialogs/ui/dialogs_bottom_button.h"
-#include "dialogs/ui/dialogs_stories_content.h"
-#include "media/stories/media_stories_post.h"
-#include "dialogs/ui/dialogs_stories_list.h"
-#include "dialogs/ui/dialogs_suggestions.h"
-#include "dialogs/ui/dialogs_top_bar_suggestion_content.h"
-#include "dialogs/dialogs_inner_widget.h"
-#include "dialogs/dialogs_search_from_controllers.h"
-#include "dialogs/dialogs_top_bar_suggestion.h"
-#include "dialogs/dialogs_quick_action.h"
-#include "dialogs/dialogs_key.h"
-#include "history/history.h"
-#include "history/history_item.h"
-#include "history/view/history_view_contact_status.h"
-#include "history/view/history_view_group_call_bar.h"
-#include "history/view/history_view_requests_bar.h"
-#include "history/view/history_view_top_bar_widget.h"
 #include "boxes/peers/community_box.h"
 #include "boxes/peers/community_pending_requests_box.h"
 #include "boxes/peers/edit_peer_requests_box.h"
 #include "boxes/choose_filter_box.h"
-#include "ui/text/text_utilities.h"
+#include "chat_helpers/message_field.h"
+#include "core/application.h"
+#include "core/click_handler_types.h"
+#include "core/shortcuts.h"
+#include "core/update_checker.h"
+#include "data/components/recent_peers.h"
+#include "data/components/sponsored_messages.h"
+#include "data/data_changes.h"
+#include "data/data_channel.h"
+#include "data/data_chat.h"
+#include "data/data_chat_filters.h"
+#include "data/data_download_manager.h"
+#include "data/data_folder.h"
+#include "data/data_forum.h"
+#include "data/data_forum_topic.h"
+#include "data/data_histories.h"
+#include "data/data_saved_messages.h"
+#include "data/data_saved_sublist.h"
+#include "data/data_session.h"
+#include "data/data_stories.h"
+#include "data/data_user.h"
+#include "dialogs/ui/chat_search_in.h"
+#include "dialogs/ui/dialogs_bottom_button.h"
+#include "dialogs/ui/dialogs_stories_content.h"
+#include "dialogs/ui/dialogs_stories_list.h"
+#include "dialogs/ui/dialogs_suggestions.h"
+#include "dialogs/ui/dialogs_top_bar_suggestion_content.h"
+#include "dialogs/dialogs_inner_widget.h"
+#include "dialogs/dialogs_key.h"
+#include "dialogs/dialogs_loading_skeleton.h"
+#include "dialogs/dialogs_quick_action.h"
+#include "dialogs/dialogs_search_from_controllers.h"
+#include "dialogs/dialogs_top_bar_suggestion.h"
+#include "history/view/history_view_contact_status.h"
+#include "history/view/history_view_group_call_bar.h"
+#include "history/view/history_view_requests_bar.h"
+#include "history/view/history_view_top_bar_widget.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "info/downloads/info_downloads_widget.h"
+#include "info/profile/info_profile_values.h"
+#include "info/info_memento.h"
+#include "inline_bots/bot_attach_web_view.h"
+#include "main/main_app_config.h"
+#include "main/main_domain.h"
+#include "main/main_session.h"
+#include "main/main_session_settings.h"
+#include "mainwidget.h"
+#include "mainwindow.h"
+#include "media/stories/media_stories_post.h"
+#include "storage/storage_account.h"
+#include "storage/storage_domain.h"
+#include "storage/storage_media_prepare.h"
+#include "ui/chat/group_call_bar.h"
+#include "ui/chat/more_chats_bar.h"
+#include "ui/chat/requests_bar.h"
+#include "ui/controls/button_context_menu.h"
+#include "ui/controls/download_bar.h"
+#include "ui/controls/jump_down_button.h"
+#include "ui/controls/swipe_handler.h"
+#include "ui/effects/ripple_animation.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/chat_filters_tabs_strip.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/shadow.h"
-#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/tooltip.h"
 #include "ui/wrap/fade_wrap.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "ui/effects/ripple_animation.h"
-#include "ui/chat/requests_bar.h"
-#include "ui/chat/group_call_bar.h"
-#include "ui/chat/more_chats_bar.h"
-#include "ui/controls/button_context_menu.h"
-#include "ui/controls/download_bar.h"
-#include "ui/controls/jump_down_button.h"
-#include "ui/controls/swipe_handler.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
-#include "lang/lang_keys.h"
-#include "mainwindow.h"
-#include "mainwidget.h"
-#include "main/main_domain.h"
-#include "main/main_app_config.h"
-#include "main/main_session.h"
-#include "main/main_session_settings.h"
-#include "api/api_authorizations.h"
-#include "api/api_chat_filters.h"
-#include "apiwrap.h"
-#include "chat_helpers/message_field.h"
-#include "core/application.h"
-#include "core/click_handler_types.h"
-#include "core/update_checker.h"
-#include "core/shortcuts.h"
 #include "window/window_columns.h"
+#include "window/window_connecting_widget.h"
 #include "window/window_controller.h"
+#include "window/window_main_menu.h"
 #include "window/window_session_controller.h"
 #include "window/window_slide_animation.h"
-#include "window/window_connecting_widget.h"
-#include "window/window_main_menu.h"
-#include "storage/storage_media_prepare.h"
-#include "storage/storage_account.h"
-#include "storage/storage_domain.h"
-#include "data/components/recent_peers.h"
-#include "data/components/sponsored_messages.h"
-#include "data/data_session.h"
-#include "data/data_channel.h"
-#include "data/data_chat.h"
-#include "data/data_user.h"
-#include "data/data_folder.h"
-#include "data/data_forum.h"
-#include "data/data_forum_topic.h"
-#include "data/data_histories.h"
-#include "data/data_changes.h"
-#include "data/data_download_manager.h"
-#include "data/data_chat_filters.h"
-#include "data/data_saved_messages.h"
-#include "data/data_saved_sublist.h"
-#include "data/data_stories.h"
-#include "info/downloads/info_downloads_widget.h"
-#include "info/profile/info_profile_values.h"
-#include "info/info_memento.h"
-#include "inline_bots/bot_attach_web_view.h"
-#include "styles/style_dialogs.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
+#include "styles/style_dialogs.h"
 #include "styles/style_dialogs_widget.h"
 #include "styles/style_info.h"
 #include "styles/style_menu_icons.h"
@@ -356,6 +357,19 @@ Widget::Widget(
 	_scroll->widthValue() | rpl::on_next([=](int width) {
 		_innerList->resizeToWidth(width);
 	}, _innerList->lifetime());
+	if (_layout == Layout::Main) {
+		SetupLoadingSkeleton(
+			_scroll,
+			_inner,
+			&session(),
+			rpl::merge(
+				_search->changes() | rpl::filter([=] {
+					return !_search->getLastText().isEmpty();
+				}) | rpl::to_empty,
+				_openedFolderOrForum.value() | rpl::filter([](bool open) {
+					return open;
+				}) | rpl::to_empty));
+	}
 	_scrollToTop->raise();
 	_lockUnlock->toggle(false, anim::type::instant);
 	_addStory->toggle(false, anim::type::instant);
@@ -1731,6 +1745,11 @@ void Widget::setupStories() {
 		FillSourceMenu(controller(), request);
 	}, lifetime());
 
+	_stories->cancelUploadRequests(
+	) | rpl::on_next([=](uint64 uploadId) {
+		Stories::ConfirmCancelUpload(controller(), uploadId);
+	}, lifetime());
+
 	_stories->loadMoreRequests(
 	) | rpl::on_next([=] {
 		session().data().stories().loadMore(currentSource());
@@ -1764,6 +1783,9 @@ void Widget::setupStories() {
 void Widget::setupAddStory() {
 	const auto button = _addStory->entity();
 	button->setAccessibleName(tr::lng_story_add_button(tr::now));
+	Ui::InstallTooltip(button, [] {
+		return tr::lng_story_add_button(tr::now);
+	});
 	button->setClickedCallback([=] {
 		const auto self = session().user();
 		if (Media::Stories::CanPostStory(self)) {
@@ -2620,11 +2642,12 @@ void Widget::startChatsFilterSlide(
 		QPixmap nowCache,
 		bool slideLeft,
 		crl::time duration) {
-	_chatsFilterSlideCanvas = std::make_unique<Ui::RpWidget>(this);
+	_chatsFilterSlideCanvas = base::make_unique_q<Ui::RpWidget>(
+		_scroll.data());
 	const auto canvas = _chatsFilterSlideCanvas.get();
 	canvas->setAttribute(Qt::WA_TransparentForMouseEvents);
 	canvas->setAttribute(Qt::WA_OpaquePaintEvent);
-	canvas->setGeometry(_scroll->geometry());
+	canvas->setGeometry(_scroll->rect());
 	const auto animation
 		= canvas->lifetime().make_state<Window::SlideAnimation>();
 	animation->setDirection(slideLeft
@@ -2722,6 +2745,10 @@ bool Widget::searchHasFocus() const {
 
 Data::Forum *Widget::openedForum() const {
 	return _openedForum;
+}
+
+void Widget::checkActivation() {
+	_inner->checkActivation();
 }
 
 void Widget::jumpToTop(bool belowPinned) {
@@ -3890,7 +3917,8 @@ void Widget::dragEnterEvent(QDragEnterEvent *e) {
 		e->setDropAction(Qt::CopyAction);
 		e->accept();
 		updateDragInScroll(_scroll->geometry().contains(e->pos()));
-	} else if (ComputeMimeDataState(data) != MimeDataState::None) {
+	} else if (Media::Stories::CanDropStoryMedia(session().user(), data)
+		|| ComputeMimeDataState(data) != MimeDataState::None) {
 		e->setDropAction(Qt::CopyAction);
 		e->accept();
 	} else if (data->hasText()
@@ -3946,8 +3974,7 @@ bool Widget::updateStoriesDrag(not_null<QDragMoveEvent*> e) {
 		_stories->dragLeft();
 		return false;
 	}
-	if (!Storage::IsAcceptableStoryDragState(
-			Storage::ComputeMimeDataState(e->mimeData()))) {
+	if (!Media::Stories::CanDropStoryMedia(peer, e->mimeData())) {
 		_stories->dragLeft();
 		return false;
 	}
@@ -3962,8 +3989,7 @@ bool Widget::addStoryDragAccepted(not_null<QDropEvent*> e) const {
 		&& _addStory->geometry().translated(
 			_searchControls->pos()).contains(e->pos())
 		&& Media::Stories::CanPostStory(session().user())
-		&& Storage::IsAcceptableStoryDragState(
-			Storage::ComputeMimeDataState(e->mimeData()));
+		&& Media::Stories::CanDropStoryMedia(session().user(), e->mimeData());
 }
 
 bool Widget::updateAddStoryDrag(not_null<QDragMoveEvent*> e) {
@@ -4055,8 +4081,7 @@ void Widget::dropEvent(QDropEvent *e) {
 			: nullptr;
 		if (peer
 			&& Media::Stories::CanPostStory(peer)
-			&& Storage::IsAcceptableStoryDragState(
-				Storage::ComputeMimeDataState(e->mimeData()))) {
+			&& Media::Stories::CanDropStoryMedia(peer, e->mimeData())) {
 			e->setDropAction(Qt::CopyAction);
 			e->accept();
 			Media::Stories::PostStoryWithMimeData(
@@ -4972,7 +4997,7 @@ void Widget::updateControlsGeometry() {
 			scrollWidth,
 			scrollHeight);
 		if (_chatsFilterSlideCanvas) {
-			_chatsFilterSlideCanvas->setGeometry(_scroll->geometry());
+			_chatsFilterSlideCanvas->setGeometry(_scroll->rect());
 		}
 		if (scrollHeight != wasScrollHeight) {
 			controller()->floatPlayerAreaUpdated();
@@ -5133,7 +5158,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		return;
 	}
 
-	Painter p(this);
+	auto p = QPainter(this);
 	QRect r(e->rect());
 	if (r != rect()) {
 		p.setClipRect(r);
@@ -5167,7 +5192,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		if (top > aboveBottom) {
 			p.fillRect(0, aboveBottom, width(), top - aboveBottom, bg);
 		}
-		p.drawPixmapLeft(0, top, width(), _widthAnimationCache);
+		Ui::DrawPixmapLeft(p, 0, top, width(), _widthAnimationCache);
 		belowTop = top
 			+ (_widthAnimationCache.height() / style::DevicePixelRatio());
 	}

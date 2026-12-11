@@ -8,25 +8,27 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "editor/editor_story_areas.h"
 
 #include "base/algorithm.h"
+#include "data/data_channel.h"
 #include "editor/scene/scene.h"
 #include "editor/scene/scene_item_link.h"
 #include "editor/scene/scene_item_location.h"
+#include "editor/scene/scene_item_message.h"
 #include "editor/scene/scene_item_reaction.h"
 #include "editor/scene/scene_item_weather.h"
-#include "editor/scene/scene_item_message.h"
 #include "editor/editor_message_source.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
-#include "data/data_channel.h"
 
 namespace Editor {
 namespace {
 
 constexpr auto kPillRadiusRatio = 0.2;
 
-[[nodiscard]] Data::StoryArea AreaOf(not_null<ItemBase*> item, QSize canvas) {
-	const auto content = item->contentRect();
+[[nodiscard]] Data::StoryArea AreaOf(
+		not_null<ItemBase*> item,
+		QSize canvas,
+		QRectF content) {
 	const auto scale = item->scale();
 	const auto center = item->pos();
 	const auto width = std::min(
@@ -43,6 +45,10 @@ constexpr auto kPillRadiusRatio = 0.2;
 	};
 }
 
+[[nodiscard]] Data::StoryArea AreaOf(not_null<ItemBase*> item, QSize canvas) {
+	return AreaOf(item, canvas, item->contentRect());
+}
+
 } // namespace
 
 StoryAreas CollectStoryAreas(not_null<const Scene*> scene, QSize canvas) {
@@ -55,8 +61,10 @@ StoryAreas CollectStoryAreas(not_null<const Scene*> scene, QSize canvas) {
 			continue;
 		} else if (item->type() == ItemLink::Type) {
 			const auto link = static_cast<ItemLink*>(item.get());
+			auto area = AreaOf(link, canvas, link->visibleRect());
+			area.radius = link->cornerRadiusPercent();
 			result.urls.push_back({
-				.area = AreaOf(link, canvas),
+				.area = area,
 				.url = link->link().url,
 			});
 		} else if (item->type() == ItemReaction::Type) {

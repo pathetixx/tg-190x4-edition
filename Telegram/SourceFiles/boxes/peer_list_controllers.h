@@ -7,12 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "boxes/peer_list_box.h"
 #include "base/flat_set.h"
-#include "base/weak_ptr.h"
 #include "base/timer.h"
+#include "base/weak_ptr.h"
+#include "boxes/peer_list_box.h"
 #include "mtproto/sender.h"
 
+class QPainter;
 class History;
 
 namespace style {
@@ -67,7 +68,7 @@ protected:
 	QSize rightActionSize() const override;
 	QMargins rightActionMargins() const override;
 	void rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -79,6 +80,31 @@ private:
 
 	QString _action;
 	int _actionWidth = 0;
+
+};
+
+class PeerListRowWithMenu : public PeerListRow {
+public:
+	PeerListRowWithMenu(not_null<PeerData*> peer, int itemHeight);
+	~PeerListRowWithMenu();
+
+	QSize rightActionSize() const override;
+	QMargins rightActionMargins() const override;
+	void rightActionPaint(
+		QPainter &p,
+		int x,
+		int y,
+		int outerWidth,
+		bool selected,
+		bool actionSelected) override;
+	void rightActionAddRipple(
+		QPoint point,
+		Fn<void()> updateCallback) override;
+	void rightActionStopLastRipple() override;
+
+private:
+	std::unique_ptr<Ui::RippleAnimation> _actionRipple;
+	int _itemHeight = 0;
 
 };
 
@@ -120,7 +146,7 @@ struct RestrictionBadgeCache {
 	QImage badge;
 };
 void PaintRestrictionBadge(
-	Painter &p,
+	QPainter &p,
 	not_null<const style::PeerListItem*> st,
 	int stars,
 	RestrictionBadgeCache &cache,
@@ -147,7 +173,7 @@ public:
 		return _maybeHistory;
 	}
 	void paintUserpicOverlay(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,

@@ -7,9 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "ui/rp_widget.h"
-#include "ui/wrap/slide_wrap.h"
 #include "ui/widgets/shadow.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/rp_widget.h"
 
 namespace Data {
 class ForumTopic;
@@ -95,6 +95,7 @@ private:
 			RequestChatInfo,
 			SetBotPhoto,
 			BotInvite,
+			Spam,
 		};
 		Type type = Type::None;
 		int starsPerMessage = 0;
@@ -109,6 +110,7 @@ private:
 	void setupHandlers(not_null<PeerData*> peer);
 	void setupAddHandler(not_null<UserData*> user);
 	void setupBlockHandler(not_null<UserData*> user);
+	void setupNotSpamHandler(not_null<UserData*> user);
 	void setupShareHandler(not_null<UserData*> user);
 	void setupUnarchiveHandler(not_null<PeerData*> peer);
 	void setupReportHandler(not_null<PeerData*> peer);

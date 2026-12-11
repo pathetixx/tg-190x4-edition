@@ -18,21 +18,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_star_gift.h"
 #include "data/data_user.h"
-#include "lang/lang_keys.h"
 #include "info/peer_gifts/info_peer_gifts_common.h"
+#include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "menu/gift_resale_filter.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
-#include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "wallet/wallet_session.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_chat_helpers.h"
 #include "styles/style_credits.h"
 #include "styles/style_layers.h"
@@ -642,8 +642,9 @@ void AddResaleGiftsList(
 		not_null<VerticalLayout*> container,
 		Data::ResaleGiftsDescriptor descriptor,
 		const ResaleGiftsOptions &options,
-		Fn<void(std::shared_ptr<Data::UniqueGift>)> bought,
-		Fn<void(int)> countChanged) {
+		Fn<bool(std::shared_ptr<Data::UniqueGift>)> bought,
+		Fn<void(int)> countChanged,
+		Fn<bool(std::shared_ptr<Data::UniqueGift>)> refused) {
 	const auto forCraft = options.filter.forCraft;
 	struct State {
 		rpl::event_stream<> updated;
@@ -750,6 +751,8 @@ void AddResaleGiftsList(
 					window->uiShow()->showToast(
 						OnchainBuyRefusalText(refusal));
 					return;
+				} else if (refused && refused(unique)) {
+					return;
 				}
 				ShowBuyOnchainGiftBox(
 					window->uiShow(),
@@ -759,7 +762,9 @@ void AddResaleGiftsList(
 					crl::guard(container, [=] {
 						state->acceptedOnchainSlugs.emplace(unique->slug);
 						state->updated.fire({});
-					}));
+					}),
+					OnchainBuyKind::Lot,
+					bought);
 				return;
 			}
 			const auto done = crl::guard(container, [=](bool ok) {

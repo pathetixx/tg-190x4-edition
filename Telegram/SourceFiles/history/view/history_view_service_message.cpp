@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_service_message.h"
 
+#include "data/data_channel.h"
+#include "data/data_chat.h"
+#include "data/data_forum_topic.h"
+#include "data/data_todo_list.h"
 #include "history/view/media/history_view_media.h"
 #include "history/view/reactions/history_view_reactions.h"
 #include "history/view/history_view_cursor_state.h"
@@ -14,21 +18,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "history/history_item_components.h"
 #include "history/history_item_helpers.h"
-#include "data/data_abstract_structure.h"
-#include "data/data_chat.h"
-#include "data/data_channel.h"
-#include "data/data_todo_list.h"
 #include "info/profile/info_profile_cover.h"
+#include "lang/lang_keys.h"
+#include "menu/menu_ttl_validator.h"
 #include "ui/chat/chat_style.h"
 #include "ui/effects/reaction_fly_animation.h"
 #include "ui/text/text_options.h"
 #include "ui/painter.h"
 #include "ui/power_saving.h"
 #include "ui/ui_utility.h"
-#include "mainwidget.h"
-#include "menu/menu_ttl_validator.h"
-#include "data/data_forum_topic.h"
-#include "lang/lang_keys.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_info.h"
 
@@ -72,7 +71,7 @@ enum class SideStyle {
 
 // Returns amount of pixels already painted vertically (so you can skip them in the complex rect shape).
 int PaintBubbleSide(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		int x,
 		int y,
@@ -111,7 +110,7 @@ int PaintBubbleSide(
 }
 
 void PaintBubblePart(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		int x,
 		int y,
@@ -153,7 +152,7 @@ void PaintBubblePart(
 }
 
 void PaintPreparedDate(
-		Painter &p,
+		QPainter &p,
 		const style::color &bg,
 		const Ui::CornersPixmaps &corners,
 		const style::color &fg,
@@ -231,7 +230,7 @@ struct ServiceTimeMetrics {
 }
 
 void PaintServiceTime(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		int left,
 		int top,
@@ -299,7 +298,7 @@ bool ServiceAllowsSwipeReply(not_null<const HistoryItem*> item) {
 }
 
 void ServiceMessagePainter::PaintDate(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		const QDateTime &date,
 		int y,
@@ -315,7 +314,7 @@ void ServiceMessagePainter::PaintDate(
 }
 
 void ServiceMessagePainter::PaintDate(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		const QString &dateText,
 		int y,
@@ -332,7 +331,7 @@ void ServiceMessagePainter::PaintDate(
 }
 
 void ServiceMessagePainter::PaintDate(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		const QString &dateText,
 		int dateTextWidth,
@@ -352,7 +351,7 @@ void ServiceMessagePainter::PaintDate(
 }
 
 void ServiceMessagePainter::PaintDate(
-		Painter &p,
+		QPainter &p,
 		const style::color &bg,
 		const Ui::CornersPixmaps &corners,
 		const style::color &fg,
@@ -374,14 +373,14 @@ void ServiceMessagePainter::PaintDate(
 }
 
 void ServiceMessagePainter::PaintBubble(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		QRect rect) {
 	PaintBubble(p, st->msgServiceBg(), st->serviceBgCornersNormal(), rect);
 }
 
 void ServiceMessagePainter::PaintBubble(
-		Painter &p,
+		QPainter &p,
 		const style::color &bg,
 		const Ui::CornersPixmaps &corners,
 		QRect rect) {
@@ -389,7 +388,7 @@ void ServiceMessagePainter::PaintBubble(
 }
 
 void ServiceMessagePainter::PaintComplexBubble(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		int left,
 		int width,
@@ -708,7 +707,7 @@ int Service::marginBottom() const {
 	return result;
 }
 
-void Service::draw(Painter &p, const PaintContext &context) const {
+void Service::draw(QPainter &p, PaintContext context) const {
 	auto g = countGeometry();
 	if (g.width() < 1) {
 		return;
@@ -753,7 +752,7 @@ void Service::draw(Painter &p, const PaintContext &context) const {
 		p.translate(gestureShift, 0);
 	}
 
-	p.setTextPalette(st->serviceTextPalette());
+	context.textPalette = &st->serviceTextPalette();
 
 	const auto media = this->media();
 	const auto mediaDisplayed = media && media->isDisplayed();
@@ -768,7 +767,7 @@ void Service::draw(Painter &p, const PaintContext &context) const {
 		g.setHeight(g.height() - reactionsHeight);
 		const auto reactionsPosition = QPoint(reactionsLeft + g.left(), g.top() + g.height() + st::mediaInBubbleSkip);
 		p.translate(reactionsPosition);
-		prepareCustomEmojiPaint(p, context, *_reactions);
+		prepareCustomEmojiPaint(*_reactions);
 		_reactions->paint(p, context, g.width(), context.clip.translated(-reactionsPosition));
 		if (context.reactionInfo) {
 			context.reactionInfo->position = reactionsPosition;
@@ -826,7 +825,7 @@ void Service::draw(Painter &p, const PaintContext &context) const {
 		p.setBrush(Qt::NoBrush);
 		p.setPen(st->msgServiceFg());
 		p.setFont(st::msgServiceFont);
-		prepareCustomEmojiPaint(p, context, text());
+		prepareCustomEmojiPaint(text());
 		const auto selection = !gramTransfer
 			? context.selection
 			: (context.selection == FullSelection)
@@ -1197,7 +1196,7 @@ void EmptyPainter::fillAboutTopic() {
 }
 
 void EmptyPainter::paint(
-		Painter &p,
+		QPainter &p,
 		not_null<const Ui::ChatStyle*> st,
 		int width,
 		int height) {
@@ -1223,7 +1222,7 @@ void EmptyPainter::paint(
 			rect);
 		p.setPen(st->msgServiceFg());
 		p.setFont(st::msgServiceFont->f);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(p,
 			rect.left() + st::msgPadding.left(),
 			rect.top() + st::msgServicePadding.top(),
 			width,
@@ -1315,7 +1314,7 @@ void EmptyPainter::paint(
 			innerWidth,
 			kMaxTextLines);
 
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.drawEllipse(
 			left,

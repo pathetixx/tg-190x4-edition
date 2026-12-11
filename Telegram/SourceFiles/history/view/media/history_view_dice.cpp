@@ -7,15 +7,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_dice.h"
 
-#include "data/data_session.h"
 #include "chat_helpers/stickers_dice_pack.h"
+#include "data/data_session.h"
+#include "history/view/history_view_element.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
 #include "history/history_item_helpers.h"
-#include "history/view/history_view_element.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+
+#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {
@@ -137,7 +139,7 @@ bool Dice::updateItemData() {
 	return true;
 }
 
-void Dice::draw(Painter &p, const PaintContext &context, const QRect &r) {
+void Dice::draw(QPainter &p, const PaintContext &context, const QRect &r) {
 	if (!_start) {
 		if (const auto document = Lookup(_parent, _dice->emoji(), 0)) {
 			const auto skipPremiumEffect = false;

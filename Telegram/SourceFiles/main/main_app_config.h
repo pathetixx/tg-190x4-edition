@@ -7,8 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "mtproto/sender.h"
 #include "base/algorithm.h"
+#include "mtproto/sender.h"
 
 namespace Ui {
 struct ColorIndicesCompressed;
@@ -63,6 +63,7 @@ public:
 	}
 
 	[[nodiscard]] rpl::producer<> refreshed() const;
+	[[nodiscard]] rpl::producer<> received() const;
 	[[nodiscard]] rpl::producer<> value() const;
 
 	[[nodiscard]] bool newRequirePremiumFree() const;
@@ -112,6 +113,7 @@ public:
 	[[nodiscard]] GiftResaleFilterMode giftResaleTonFilter() const;
 	[[nodiscard]] GiftResaleFilterMode giftResaleStarsFilter() const;
 	[[nodiscard]] bool giftOnchainOffersEnabled() const;
+	[[nodiscard]] bool starsResaleTonTopupEnabled() const;
 
 	[[nodiscard]] int pollOptionsLimit() const;
 	[[nodiscard]] int pollAnswerDeletePeriod() const;
@@ -139,6 +141,8 @@ public:
 	[[nodiscard]] QString oldWalletBotUsername() const;
 	[[nodiscard]] bool walletAvailable() const;
 
+	[[nodiscard]] QString speechToText() const;
+
 	[[nodiscard]] int storiesAlbumLimit() const;
 	[[nodiscard]] bool storiesPostingAvailable() const;
 	[[nodiscard]] bool storiesPostingPremiumOnly() const;
@@ -159,6 +163,7 @@ public:
 	[[nodiscard]] std::vector<StarsColoring> groupCallColorings() const;
 
 	[[nodiscard]] std::vector<std::vector<int>> craftAttributePermilles() const;
+	[[nodiscard]] bool craftMintedFirstSource() const;
 
 	void refresh(bool force = false);
 
@@ -204,6 +209,7 @@ private:
 	bool _pendingRefresh = false;
 	base::flat_map<QString, MTPJSONValue> _data;
 	rpl::event_stream<> _refreshed;
+	rpl::event_stream<> _notModified;
 
 	std::vector<QString> _ignoreRestrictionReasons;
 	rpl::event_stream<std::vector<QString>> _ignoreRestrictionChanges;

@@ -1,8 +1,9 @@
 #include "settings/detailed_settings_button.h"
 
+#include "ui/wrap/vertical_layout.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
-#include "ui/wrap/vertical_layout.h"
+
 #include "styles/style_settings.h"
 
 DetailedSettingsButton::DetailedSettingsButton(
@@ -121,7 +122,7 @@ void DetailedSettingsButton::onStateChanged(
 }
 
 void DetailedSettingsButton::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto over = isOver() || isDown();
 	p.fillRect(
 		e->rect(),

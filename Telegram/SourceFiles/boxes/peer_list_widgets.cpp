@@ -7,10 +7,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/peer_list_widgets.h"
 
-#include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/wrap/vertical_layout.h"
+
 #include "styles/style_boxes.h"
+
+#include <QtGui/QPainter>
 
 namespace {
 
@@ -32,7 +34,7 @@ PeerListWidgets::PeerListWidgets(
 }
 
 crl::time PeerListWidgets::paintRow(
-		Painter &p,
+		QPainter &p,
 		crl::time now,
 		bool selected,
 		not_null<PeerListRow*> row) {
@@ -139,7 +141,7 @@ void PeerListWidgets::appendRow(std::unique_ptr<PeerListRow> row) {
 					st.button.textBgOver)));
 		widget->resize(widget->width(), st.height);
 		widget->paintRequest() | rpl::on_next([=, this] {
-			auto p = Painter(widget);
+			auto p = QPainter(widget);
 			const auto selected = widget->isOver() || widget->isDown();
 			paintRow(p, crl::now(), selected, raw);
 		}, widget->lifetime());

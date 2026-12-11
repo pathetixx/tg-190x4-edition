@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_community.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
+#include "data/data_messages.h"
 #include "data/data_peer.h"
 #include "data/data_saved_messages.h"
 #include "data/data_saved_sublist.h"
@@ -21,11 +22,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_thread.h"
 #include "data/data_user.h"
 #include "dialogs/ui/restore_windows_offer.h"
-#include "history/history.h"
 #include "history/admin_log/history_admin_log_section.h"
 #include "history/view/history_view_chat_section.h"
 #include "history/view/history_view_pinned_section.h"
 #include "history/view/history_view_scheduled_section.h"
+#include "history/history.h"
 #include "info/media/info_media_widget.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
@@ -37,12 +38,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "storage/storage_shared_media.h"
 #include "ui/layers/layer_widget.h"
-#include "ui/ui_utility.h"
 #include "ui/wrap/fade_wrap.h"
+#include "ui/ui_utility.h"
 #include "window/window_columns.h"
 #include "window/window_controller.h"
+#include "window/window_lock_widgets.h"
 #include "window/window_restore_shell.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_basic.h"
 #include "styles/style_dialogs.h"
 
@@ -63,6 +66,13 @@ constexpr auto kPrefKey = std::string_view("windows_state");
 constexpr auto kRestoreKey = std::string_view("windows_state.restore");
 constexpr auto kAskedKey = std::string_view("windows_state.asked");
 
+[[nodiscard]] MsgId ReadSavedMsgId(qint64 msg) {
+	// The end of a chat was once saved as its sentinel message id.
+	const auto id = MsgId(msg);
+	const auto sentinel = Data::MaxMessagePosition.fullId.msg;
+	return (IsServerMsgId(id) && (id != sentinel)) ? id : MsgId();
+}
+
 [[nodiscard]] bool ValidType(int type) {
 	switch (SeparateType(type)) {
 	case SeparateType::Primary:
@@ -72,6 +82,7 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 	case SeparateType::Community:
 	case SeparateType::SavedSublist:
 	case SeparateType::SharedMedia:
+	case SeparateType::News:
 		return true;
 	}
 	return false;
@@ -84,6 +95,7 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 	case SeparateType::Chat:
 	case SeparateType::Forum:
 	case SeparateType::SavedSublist:
+	case SeparateType::News:
 		return true;
 	case SeparateType::Community:
 	case SeparateType::SharedMedia:
@@ -94,7 +106,16 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 
 [[nodiscard]] bool NeedsThread(SeparateType type) {
 	return (type != SeparateType::Primary)
-		&& (type != SeparateType::Archive);
+		&& (type != SeparateType::Archive)
+		&& (type != SeparateType::News);
+}
+
+[[nodiscard]] bool LockedNews(
+		SeparateType type,
+		not_null<Main::Session*> session) {
+	return (type == SeparateType::News)
+		&& (Core::App().passcodeLocked()
+			|| session->termsLocked().has_value());
 }
 
 [[nodiscard]] SeparateId StepSeparateId(
@@ -105,7 +126,8 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 	case SeparateType::Primary:
 		return SeparateId(not_null(&session->account()));
 	case SeparateType::Archive:
-		return SeparateId(SeparateType::Archive, session);
+	case SeparateType::News:
+		return SeparateId(data.type, session);
 	case SeparateType::Chat:
 		return windowThread
 			? SeparateId(SeparateType::Chat, windowThread)
@@ -406,7 +428,7 @@ struct StoredColumns {
 				.topicRootId = MsgId(root),
 				.monoforumPeer = PeerId(BareId(mono)),
 				.monoforumAccessHash = monoHash,
-				.msgId = MsgId(msg),
+				.msgId = ReadSavedMsgId(msg),
 				.section = SavedChatSection(section),
 			});
 		}
@@ -469,7 +491,7 @@ uint64 SavedAccessHash(not_null<PeerData*> peer) {
 struct SavedWindows::Step {
 	SavedWindow data;
 	Main::Session *session = nullptr;
-	std::vector<Data::Thread*> slots;
+	std::vector<base::weak_ptr<Data::Thread>> slots;
 	std::unique_ptr<RestoreShell> shell;
 	SeparateId createdId = SeparateId(nullptr);
 	int id = 0;
@@ -1013,7 +1035,7 @@ void SavedWindows::startStep(SavedWindow &&data) {
 	step->id = ++_stepIdCounter;
 	step->data = std::move(data);
 	step->session = session;
-	step->slots.resize(1 + step->data.chats.size(), nullptr);
+	step->slots.resize(1 + step->data.chats.size());
 	const auto stepId = step->id;
 	session->account().sessionChanges(
 	) | rpl::on_next([=](Main::Session *) {
@@ -1023,10 +1045,9 @@ void SavedWindows::startStep(SavedWindow &&data) {
 		}
 	}, step->lifetime);
 
-	if (!NeedsThread(step->data.type)) {
-		const auto id = (step->data.type == SeparateType::Primary)
-			? SeparateId(not_null(&session->account()))
-			: SeparateId(SeparateType::Archive, session);
+	if (!NeedsThread(step->data.type)
+		&& !LockedNews(step->data.type, session)) {
+		const auto id = StepSeparateId(step->data, session, nullptr);
 		ensureStepWindow(step, id, step->data.position);
 	}
 
@@ -1133,10 +1154,12 @@ void SavedWindows::finishStep(not_null<Step*> step) {
 		&& !step->shellClosed
 		&& !Core::Quitting();
 	const auto id = finishing
-		? StepSeparateId(step->data, step->session, step->slots[0])
+		? StepSeparateId(step->data, step->session, step->slots[0].get())
 		: SeparateId(nullptr);
 	const auto showable = id && SeparateWindowThreadAvailable(id);
-	if (showable && SeparateWindowLocked(id)) {
+	if (showable
+		&& (SeparateWindowLocked(id)
+			|| LockedNews(id.type, step->session))) {
 		finishStepWhenUnlocked(step);
 		return;
 	}
@@ -1541,7 +1564,7 @@ void SavedWindows::sendNextBatchRequest(not_null<Main::Session*> session) {
 void SavedWindows::createWindow(const Step &step) {
 	const auto &data = step.data;
 	const auto session = step.session;
-	const auto windowThread = step.slots[0];
+	const auto windowThread = step.slots[0].get();
 	const auto id = StepSeparateId(data, session, windowThread);
 	if (!id) {
 		return;
@@ -1565,10 +1588,6 @@ void SavedWindows::createWindow(const Step &step) {
 		return;
 	}
 	const auto existed = (_app->separateWindowFor(id) != nullptr);
-	auto showAtMsgId = MsgId(0);
-	if (!data.chats.empty() && SameChat(data.chats.back(), data.thread)) {
-		showAtMsgId = data.chats.back().msgId;
-	}
 	const auto position = step.shell
 		? step.shell->countPositionForSave()
 		: data.position;
@@ -1592,7 +1611,7 @@ void SavedWindows::createWindow(const Step &step) {
 		_restorePosition = position;
 		_restoreColumns = data.columns;
 	}
-	const auto window = _app->ensureSeparateWindowFor(id, showAtMsgId);
+	const auto window = _app->ensureSeparateWindowFor(id);
 	_restorePosition = std::nullopt;
 	_restoreColumns = std::nullopt;
 	if (existed && validPosition && data.columns) {
@@ -1679,7 +1698,7 @@ void SavedWindows::replayChats(
 	auto entries = std::vector<Entry>();
 	const auto count = int(step.data.chats.size());
 	for (auto i = 0; i != count; ++i) {
-		const auto thread = step.slots[1 + i];
+		const auto thread = step.slots[1 + i].get();
 		if (!thread || !SeparateWindowThreadAvailable(SeparateId(thread))) {
 			continue;
 		}
@@ -1711,7 +1730,8 @@ void SavedWindows::replayChats(
 			&& entries.size() == 1
 			&& !entries.front().rootId
 			&& entries.front().section == SavedChatSection::Chat
-			&& entries.front().thread == windowThread)) {
+			&& entries.front().thread == windowThread
+			&& !entries.front().msgId)) {
 		return;
 	}
 	const auto &first = entries.front();
@@ -1730,6 +1750,7 @@ void SavedWindows::replayChats(
 			anim::activation::background);
 		params.allowDuplicateInStack = true;
 		params.preferCurrentWindow = true;
+		params.silentMissingMessage = true;
 		return params;
 	};
 	if (window->id().hasChatsList()
@@ -1777,6 +1798,7 @@ void SavedWindows::replayChats(
 				},
 				msgId);
 			memento->setFromTopic(topic);
+			memento->setSilentMissingMessage(true);
 			controller->showSection(std::move(memento), params);
 		} else if (const auto rootId = entries[i].rootId) {
 			auto memento = std::make_shared<HistoryView::ChatMemento>(
@@ -1785,6 +1807,7 @@ void SavedWindows::replayChats(
 					.repliesRootId = rootId,
 				},
 				msgId);
+			memento->setSilentMissingMessage(true);
 			controller->showSection(std::move(memento), params);
 		} else {
 			controller->showThread(thread, msgId, params);

@@ -8,12 +8,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/editor/iv_editor_insert_suggestions.h"
 
 #include "lang/lang_keys.h"
+#include "styles/palette.h"
 #include "ui/effects/premium_graphics.h"
-#include "ui/painter.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/scroll_area.h"
+#include "ui/painter.h"
 
-#include "styles/palette.h"
 #include "styles/style_iv.h"
 #include "styles/style_widgets.h"
 
@@ -455,7 +455,7 @@ int InsertSuggestions::Inner::indexAt(QPoint position) const {
 }
 
 void InsertSuggestions::Inner::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto clip = e->rect();
 	const auto from = std::max(clip.top() / _rowHeight, 0);
@@ -487,13 +487,15 @@ void InsertSuggestions::Inner::paintEvent(QPaintEvent *e) {
 			0);
 		p.setFont(font);
 		p.setPen(selected ? _st.itemFgOver : _st.itemFg);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			_st.itemPadding.left(),
 			top + _st.itemPadding.top(),
 			width(),
 			font->elided(entry->title(tr::now), available));
 		p.setPen(selected ? _st.itemFgShortcutOver : _st.itemFgShortcut);
-		p.drawTextRight(
+		Ui::DrawTextRight(
+			p,
 			right,
 			top + _st.itemPadding.top(),
 			width(),

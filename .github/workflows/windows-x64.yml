@@ -137,14 +137,16 @@ jobs:
       - name: Rebuild pruned Rust stages
         shell: bash
         run: |
-          if [ -f "$LIBRARIES_PATH/cache_keys/tdesktop_rust" ] && {
-              [ ! -f "$LIBRARIES_PATH/tdesktop_rust/out/src/wallet_engine/wallet_engine.cpp" ] ||
-              [ ! -f "$LIBRARIES_PATH/wallet-engine/Cargo.toml" ] ||
-              [ ! -f "$LIBRARIES_PATH/tlottie/Cargo.toml" ]; }; then
-            echo "Rust stages were pruned, rebuilding them."
-            rm -f "$LIBRARIES_PATH/cache_keys/tlottie" \
-              "$LIBRARIES_PATH/cache_keys/wallet-engine" \
-              "$LIBRARIES_PATH/cache_keys/tdesktop_rust"
+          for crate in tlottie wallet-engine tinyasr tinylid tmath tmarkdown; do
+            if [ -f "$LIBRARIES_PATH/cache_keys/$crate" ] &&
+                [ ! -f "$LIBRARIES_PATH/$crate/Cargo.toml" ]; then
+              echo "The $crate checkout was pruned, rebuilding it."
+              rm -f "$LIBRARIES_PATH/cache_keys/$crate" \
+                "$LIBRARIES_PATH/cache_keys/tdesktop_rust"
+            fi
+          done
+          if [ ! -f "$LIBRARIES_PATH/tdesktop_rust/out/src/wallet_engine/wallet_engine.cpp" ]; then
+            rm -f "$LIBRARIES_PATH/cache_keys/tdesktop_rust"
           fi
 
       - name: Build libraries
@@ -171,6 +173,9 @@ jobs:
               -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' \
               -o -path '*/tdesktop_rust/out/*' \
               -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' ')' \
+                ! -path '*/target/*' ')' \
+              -o '(' '(' -path '*/tinyasr/*' -o -path '*/tinylid/*' \
+                -o -path '*/tmath/*' -o -path '*/tmarkdown/*' ')' \
                 ! -path '*/target/*' ')' ')' \
             -type f ')' -o -empty ')' -delete || true
 

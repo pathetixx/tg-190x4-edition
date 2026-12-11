@@ -8,27 +8,27 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/location_picker.h"
 
 #include "base/platform/base_platform_info.h"
+#include "core/cached_webview_availability.h"
 #include "core/current_geo_location.h"
 #include "core/file_utilities.h"
 #include "data/data_location.h"
 #include "lang/lang_instance.h"
-#include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "ui/chat/attach/attach_bot_webview.h"
 #include "ui/effects/radial_animation.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/separate_panel.h"
-#include "ui/widgets/buttons.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/painter.h"
 #include "ui/webview_helpers.h"
 #include "webview/webview_data_stream_memory.h"
 #include "webview/webview_embed.h"
 #include "webview/webview_interface.h"
-#include "core/cached_webview_availability.h"
 #include "window/themes/window_theme.h"
+
 #include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
 #include "styles/style_location_picker.h"
@@ -473,12 +473,12 @@ void LocationPicker::setupWebview() {
 			}
 		}
 	}, window->lifetime());
-	raw->widget()->show();
 
 	_container->sizeValue(
 	) | rpl::on_next([=](QSize size) {
 		raw->widget()->setGeometry(QRect(QPoint(), size));
 	}, _container->lifetime());
+	raw->widget()->show();
 
 	raw->setNavigationPolicyHandler([=](const QString &uri, bool newWindow) {
 		return true;

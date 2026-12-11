@@ -12,12 +12,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_poll.h"
 #include "history/history_item.h"
 #include "spellcheck/spellcheck_types.h" // LanguageId.
-#include "ui/empty_userpic.h"
+#include "ui/chat/message_bubble.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/chat/message_bubble.h"
+#include "ui/empty_userpic.h"
 
 #include <memory>
+
+class QPainter;
 
 struct WebPageData;
 struct TodoListItem;
@@ -182,7 +184,7 @@ public:
 
 	[[nodiscard]] const Ui::Text::String &nameText() const;
 	[[nodiscard]] bool paintCustomUserpic(
-		Painter &p,
+		QPainter &p,
 		Ui::PeerUserpicView &view,
 		int x,
 		int y,
@@ -572,7 +574,7 @@ public:
 		const style::BotKeyboardButton *_st;
 
 		void paintButton(
-			Painter &p,
+			QPainter &p,
 			const Ui::ChatStyle *st,
 			int outerWidth,
 			const ReplyKeyboard::Button &button,
@@ -597,7 +599,7 @@ public:
 	int naturalHeight() const;
 
 	void paint(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatStyle *st,
 		Ui::BubbleRounding rounding,
 		int outerWidth,
@@ -1008,6 +1010,9 @@ struct HistoryDocumentVoicePlayback {
 
 	std::unique_ptr<Ui::Paint::Blobs> blobs;
 	crl::time blobsLastUpdate = 0;
+
+	int transcribeUnit = -1;
+	TextSelection transcribeHighlight;
 };
 
 class HistoryDocumentVoice

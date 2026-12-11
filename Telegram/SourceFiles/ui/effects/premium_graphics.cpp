@@ -9,20 +9,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "data/data_premium_subscription_option.h"
 #include "lang/lang_keys.h"
-#include "ui/abstract_button.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/credits_graphics.h"
 #include "ui/effects/gradient.h"
 #include "ui/effects/numbers_animation.h"
 #include "ui/effects/premium_bubble.h"
-#include "ui/text/text_utilities.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_options.h"
+#include "ui/text/text_utilities.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/abstract_button.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
+
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_premium.h"
@@ -284,7 +285,7 @@ void Line::setColorOverride(QBrush brush) {
 }
 
 void Line::paintEvent(QPaintEvent *event) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto ratio = _animation.value(_ratio);
 	const auto left = int(base::SafeRound(ratio * width()));
@@ -383,7 +384,7 @@ void Line::recache(const QSize &s) {
 	};
 	{
 		auto leftPixmap = pixmap(width);
-		auto p = Painter(&leftPixmap);
+		auto p = QPainter(&leftPixmap);
 		auto hq = PainterHighQualityEnabler(p);
 		fill(p, pathRound(width), _st.gradientFromLeft);
 		if (_dynamic) {
@@ -398,7 +399,7 @@ void Line::recache(const QSize &s) {
 	}
 	{
 		auto rightPixmap = pixmap(width);
-		auto p = Painter(&rightPixmap);
+		auto p = QPainter(&rightPixmap);
 		auto hq = PainterHighQualityEnabler(p);
 		fill(p, pathRound(width), !_st.gradientFromLeft);
 		if (_dynamic) {
@@ -599,7 +600,7 @@ void AddAccountsRow(
 
 		widget->paintRequest(
 		) | rpl::on_next([=] {
-			Painter p(widget);
+			auto p = QPainter(widget);
 			const auto width = widget->width();
 			const auto photoLeft = (width - (imageRadius * 2)) / 2;
 			const auto photoTop = checkSelectWidth;
@@ -742,7 +743,6 @@ void ShowListBox(
 		std::vector<ListEntry> entries) {
 	box->setWidth(st::boxWideWidth);
 
-	const auto &stLabel = st::defaultFlatLabel;
 	const auto &titlePadding = st::settingsPremiumPreviewTitlePadding;
 	const auto &aboutPadding = st::settingsPremiumPreviewAboutPadding;
 	const auto iconTitlePadding = st::settingsPremiumPreviewIconTitlePadding;
@@ -759,13 +759,13 @@ void ShowListBox(
 			object_ptr<Ui::FlatLabel>(
 				content,
 				base::take(entry.title) | rpl::map(tr::bold),
-				stLabel),
+				st.listTitle),
 			entry.icon ? iconTitlePadding : titlePadding);
 		content->add(
 			object_ptr<Ui::FlatLabel>(
 				content,
 				base::take(entry.about),
-				st::boxDividerLabel),
+				st.listAbout),
 			entry.icon ? iconAboutPadding : aboutPadding);
 		if (const auto outlined = entry.icon) {
 			if (!icons) {

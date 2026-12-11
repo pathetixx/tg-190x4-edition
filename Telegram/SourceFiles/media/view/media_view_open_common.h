@@ -26,7 +26,8 @@ using GalleryMedia = std::variant<
 	not_null<PhotoData*>,
 	not_null<DocumentData*>>;
 
-struct StandaloneGallery {
+struct BotPreviewGallery {
+	not_null<PeerData*> bot;
 	std::vector<GalleryMedia> media;
 	Fn<void(GalleryMedia)> edit;
 	Fn<void(GalleryMedia)> remove;
@@ -62,7 +63,7 @@ public:
 	}
 	OpenRequest(
 		Window::SessionController *controller,
-		StandaloneGallery gallery,
+		BotPreviewGallery gallery,
 		int index,
 		Data::FileOrigin origin);
 
@@ -73,8 +74,9 @@ public:
 		MsgId topicRootId,
 		PeerId monoforumPeerId,
 		bool continueStreaming = false,
-		crl::time startTime = 0,
-		bool showDrawButton = false)
+		std::optional<crl::time> startTime = std::nullopt,
+		bool showDrawButton = false,
+		bool seekToStartTime = false)
 	: _controller(controller)
 	, _document(document)
 	, _item(item)
@@ -82,7 +84,8 @@ public:
 	, _monoforumPeerId(monoforumPeerId)
 	, _continueStreaming(continueStreaming)
 	, _startTime(startTime)
-	, _showDrawButton(showDrawButton) {
+	, _showDrawButton(showDrawButton)
+	, _seekToStartTime(seekToStartTime) {
 	}
 	OpenRequest(
 		Window::SessionController *controller,
@@ -165,18 +168,24 @@ public:
 		return _continueStreaming;
 	}
 
-	[[nodiscard]] crl::time startTime() const {
+	[[nodiscard]] std::optional<crl::time> startTime() const {
 		return _startTime;
 	}
 
 	[[nodiscard]] bool showDrawButton() const {
 		return _showDrawButton;
 	}
+	[[nodiscard]] bool seekToStartTime() const {
+		return _seekToStartTime;
+	}
 	[[nodiscard]] const Data::FileOrigin &fileOrigin() const {
 		return _fileOrigin;
 	}
 	[[nodiscard]] const auto &gallery() const {
 		return _gallery;
+	}
+	[[nodiscard]] int galleryIndex() const {
+		return _galleryIndex;
 	}
 
 private:
@@ -191,15 +200,33 @@ private:
 	PeerId _monoforumPeerId = 0;
 	std::optional<Data::CloudTheme> _cloudTheme = std::nullopt;
 	bool _continueStreaming = false;
-	crl::time _startTime = 0;
+	std::optional<crl::time> _startTime = std::nullopt;
 	bool _showDrawButton = false;
+	bool _seekToStartTime = false;
 	Data::FileOrigin _fileOrigin;
-	std::shared_ptr<const StandaloneGallery> _gallery;
+	std::shared_ptr<const BotPreviewGallery> _gallery;
+	int _galleryIndex = 0;
 
 	std::shared_ptr<Data::GroupCall> _call;
 	QString _callLinkSlug;
 	MsgId _callJoinMessageId = 0;
 
+};
+
+struct ShownMedia {
+	uint64 sessionUniqueId = 0;
+	FullMsgId itemId;
+	PhotoId photoId = 0;
+	DocumentId documentId = 0;
+
+	friend inline bool operator==(ShownMedia, ShownMedia) = default;
+};
+
+struct ShownMediaState {
+	ShownMedia window;
+	ShownMedia pip;
+
+	friend inline bool operator==(ShownMediaState, ShownMediaState) = default;
 };
 
 [[nodiscard]] TimeId ExtractVideoTimestamp(not_null<HistoryItem*> item);

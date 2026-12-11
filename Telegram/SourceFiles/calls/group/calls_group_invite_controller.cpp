@@ -8,36 +8,37 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "calls/group/calls_group_invite_controller.h"
 
 #include "api/api_chat_participants.h"
+#include "apiwrap.h"
+#include "boxes/peer_lists_box.h"
 #include "calls/group/calls_group_call.h"
 #include "calls/group/calls_group_common.h"
 #include "calls/group/calls_group_menu.h"
 #include "calls/calls_call.h"
 #include "calls/calls_instance.h"
 #include "core/application.h"
-#include "boxes/peer_lists_box.h"
-#include "data/data_user.h"
 #include "data/data_channel.h"
-#include "data/data_session.h"
 #include "data/data_group_call.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
 #include "info/profile/info_profile_icon.h"
+#include "lang/lang_keys.h"
 #include "main/session/session_show.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/text/text_utilities.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/scroll_area.h"
-#include "ui/painter.h"
 #include "ui/vertical_list.h"
-#include "apiwrap.h"
-#include "lang/lang_keys.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_boxes.h" // membersMarginTop
 #include "styles/style_calls.h"
 #include "styles/style_dialogs.h" // searchedBarHeight
 #include "styles/style_layers.h" // boxWideWidth
+
+#include <QtGui/QPainter>
 
 namespace Calls::Group {
 namespace {
@@ -98,7 +99,7 @@ public:
 		Fn<void()> updateCallback) override;
 	void elementsStopLastRipple() override;
 	void elementsPaint(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		bool selected,
 		int selectedElement) override;
@@ -298,7 +299,7 @@ void ConfInviteRow::elementsStopLastRipple() {
 }
 
 void ConfInviteRow::elementsPaint(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		bool selected,
 		int selectedElement) {

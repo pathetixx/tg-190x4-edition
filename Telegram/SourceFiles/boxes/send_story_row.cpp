@@ -8,8 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/send_story_row.h"
 
 #include "data/data_peer.h"
-#include "ui/painter.h"
 #include "ui/widgets/checkbox.h"
+#include "ui/painter.h"
+
 #include "styles/style_boxes.h"
 #include "styles/style_widgets.h"
 
@@ -67,10 +68,6 @@ QString SendStoryRow::subtitle() const {
 	return _content.subtitle;
 }
 
-bool SendStoryRow::hasRadio() const {
-	return (_radio != nullptr);
-}
-
 int SendStoryRow::rowHeight() const {
 	return (_content.chevron && !_content.radio)
 		? st::storyRowSendAsHeight
@@ -90,7 +87,7 @@ int SendStoryRow::resizeGetHeight(int newWidth) {
 }
 
 void SendStoryRow::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	paintRipple(p, 0, 0);
 
 	if (_radio) {
