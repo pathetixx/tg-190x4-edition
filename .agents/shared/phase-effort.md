@@ -40,7 +40,7 @@ the existing validation/review contract. Likewise, unexpected complexity in a
 On a Codex model, every review and assessment leaf runs on a pinned model in
 every round, at its selected effort. The **reuse**, **structure** and
 **performance** lens reviewers run on `gpt-6.2-sol`. Every other review and
-assessment leaf runs on `gpt-6.2-astra`: the plan assessment, the general
+assessment leaf runs on `gpt-6.3-astra`: the plan assessment, the general
 reviewer and synthesis, the lifetime and security lenses, named specialists,
 focused re-reviews, the requirement checks, and the convergence,
 campaign-cap and evidence assessments. All other phases keep the configured

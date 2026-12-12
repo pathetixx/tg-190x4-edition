@@ -7,7 +7,7 @@ trigger.
 
 Avoid building the project.
 
-If you're asked to create a Pull Request, then clearly state in PR description that it was AI generated.
+For pull requests to upstream, follow the receiving project's disclosure requirements, including its AI disclosure in the PR description. Omit assistant attribution in this personal fork's pull requests.
 
 ## AI Tasks
 
