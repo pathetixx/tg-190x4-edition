@@ -157,8 +157,8 @@ public:
 	void setPatternEmojiId(std::optional<DocumentId> patternEmojiId);
 	void setLocalEmojiStatusId(EmojiStatusId emojiStatusId);
 
-	rpl::producer<std::optional<QColor>> edgeColor() const;
 	rpl::producer<int> desiredHeightValue() const override;
+	rpl::producer<std::optional<QColor>> edgeColor() const;
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -358,6 +358,8 @@ private:
 	QRect _lastUserpicRect;
 
 	base::unique_qptr<Ui::AbstractButton> _userpicButton;
+	Fn<void()> _refreshUserpicInteraction;
+	FullMsgId _previousChatPhoto;
 
 	Ui::PeerUserpicView _userpicView;
 	InMemoryKey _userpicUniqueKey;
@@ -370,6 +372,7 @@ private:
 	std::unique_ptr<TopicIconView> _topicIconView;
 	std::unique_ptr<Ui::UploadProgressOverlay> _uploadOverlay;
 	rpl::lifetime _uploadLifetime;
+	uint64 _photoGeneration = 0;
 	bool _waitingUserpicCloudLoad = false;
 	rpl::lifetime _userpicLoadingLifetime;
 

@@ -29,11 +29,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/toast/toast.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_polls.h"
+
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
 
-#include "styles/style_polls.h"
 
 namespace {
 
@@ -257,6 +258,7 @@ void Polls::create(
 			Data::Histories::ReplyToPlaceholder(),
 			PollDataToInputMedia(&data),
 			MTP_string(text.text),
+			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
 			MTP_long(randomId),
 			MTPReplyMarkup(),
 			sentEntities,
@@ -348,10 +350,10 @@ void Polls::sendVotes(
 		}
 		_session->updates().applyUpdates(result);
 		const auto &ghost = AyuSettings::ghost(_session);
-		if (!ghost.sendReadMessages()
-			&& ghost.markReadAfterAction()
-			&& item) {
-			readHistory(item);
+		if (!ghost.sendReadMessages() && ghost.markReadAfterAction()) {
+			if (const auto item = _session->data().message(itemId)) {
+				readHistory(item);
+			}
 		}
 	}).fail([=](const MTP::Error &error) {
 		_pollVotesRequestIds.erase(itemId);
@@ -453,6 +455,7 @@ void Polls::close(not_null<HistoryItem*> item) {
 		item->history()->peer->input(),
 		MTP_int(item->id),
 		MTPstring(),
+		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
 		PollDataToInputMedia(poll, true),
 		MTPReplyMarkup(),
 		MTPVector<MTPMessageEntity>(),
@@ -497,7 +500,10 @@ void Polls::requestStats(
 	const auto item = _session->data().message(itemId);
 	const auto media = item ? item->media() : nullptr;
 	const auto poll = media ? media->poll() : nullptr;
-	if (!item || !item->isRegular() || !poll) {
+	if (!item
+		|| !item->isRegular()
+		|| !poll
+		|| !item->computeUnavailableReason().isEmpty()) {
 		if (fail) {
 			fail(QString());
 		}

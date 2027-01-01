@@ -13,6 +13,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Dialogs {
 
+bool MatchesNameWords(not_null<Entry*> entry, const QStringList &words) {
+	const auto &names = entry->chatListNameWords();
+	return ranges::all_of(words, [&](const QString &word) {
+		return ranges::any_of(names, [&](const QString &name) {
+			return name.startsWith(word);
+		});
+	});
+}
+
 IndexedList::IndexedList(SortMode sortMode, FilterId filterId)
 : _sortMode(sortMode)
 , _filterId(filterId)
@@ -26,6 +35,9 @@ RowsByLetter IndexedList::addToEnd(Key key) {
 	}
 
 	auto result = RowsByLetter{ _list.addToEnd(key) };
+	if (key.entry()->pendingRemoval()) {
+		_list.setHidden(result.main, true);
+	}
 	for (const auto &ch : key.entry()->chatListFirstLetters()) {
 		auto j = _index.find(ch);
 		if (j == _index.cend()) {
@@ -51,6 +63,11 @@ Row *IndexedList::addByName(Key key) {
 		j->second.addByName(key);
 	}
 	return result;
+}
+
+void IndexedList::setHidden(not_null<Row*> row, bool hidden) {
+	_list.setHidden(row, hidden);
+	++_dateVersion;
 }
 
 void IndexedList::adjustByDate(const RowsByLetter &links) {
@@ -266,24 +283,8 @@ std::vector<not_null<Row*>> IndexedList::filtered(
 	}
 	result.reserve(minimal->size());
 	for (const auto &row : *minimal) {
-		const auto &nameWords = row->entry()->chatListNameWords();
-		const auto found = [&](const QString &word) {
-			for (const auto &name : nameWords) {
-				if (name.startsWith(word)) {
-					return true;
-				}
-			}
-			return false;
-		};
-		const auto allFound = [&] {
-			for (const auto &word : words) {
-				if (!found(word)) {
-					return false;
-				}
-			}
-			return true;
-		}();
-		if (allFound) {
+		if (!row->entry()->pendingRemoval()
+			&& MatchesNameWords(row->entry(), words)) {
 			result.push_back(row);
 		}
 	}

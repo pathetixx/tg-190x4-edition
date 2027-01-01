@@ -94,7 +94,7 @@ VersionRow::VersionRow(
 , _controller(base::make_weak(controller))
 , _thread(base::make_weak(destination.thread))
 , _rootId(destination.repliesRootId) {
-	const auto name = u"Telegram Desktop"_q;
+	const auto name = u"AyuGram Desktop"_q;
 	const auto parts = VersionDetails();
 	const auto details = parts.join(u" \u00B7 "_q);
 	_description = name

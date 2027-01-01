@@ -862,13 +862,17 @@ void TopPeersStrip::paintUserpic(
 		q.setCompositionMode(QPainter::CompositionMode_Source);
 		const auto onlineSize = st::dialogsOnlineBadgeSize;
 		const auto stroke = st::dialogsOnlineBadgeStroke;
+		const auto skip = st::dialogsOnlineBadgeSkip;
 		const auto shrink = (onlineSize / 2) * (1. - online);
 
 		auto pen = QPen(Qt::transparent);
 		pen.setWidthF(stroke * online);
 		q.setPen(pen);
 		q.setBrush(st::dialogsOnlineBadgeFg);
-		const auto badge = AyuUserpic::OnlineBadgePosition(size, onlineSize, stroke);
+		const auto badge = AyuUserpic::OnlineBadgePosition(
+			size,
+			onlineSize,
+			stroke);
 		q.drawEllipse(QRectF(
 			badge.x(),
 			badge.y(),

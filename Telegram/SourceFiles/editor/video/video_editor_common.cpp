@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "editor/video/video_editor_common.h"
 
+#include "core/mime_type.h"
 #include "media/media_video_frames.h"
 
 namespace Editor {
@@ -26,15 +27,28 @@ QSize EditedFrameSize(QSize dimensions, const PhotoModifications &geometry) {
 	return result;
 }
 
+crl::time CutTill(crl::time till, crl::time duration) {
+	return (till > 0 && till < duration) ? till : 0;
+}
+
+bool VideoNeedsConversion(const QString &mime, int64 size, bool gif) {
+	// A GIF is sent as an animated mp4, so re-encode anything else.
+	return (gif ? (mime != u"video/mp4"_q) : !Core::IsMimeSentAsVideo(mime))
+		&& (size < Media::Encode::MaxTranscodeSourceSize());
+}
+
 bool VideoEdited(
 		const VideoModifications &modifications,
 		QSize dimensions,
 		crl::time duration,
-		bool hasAudio) {
+		bool hasAudio,
+		int64 sourceSize) {
 	const auto &geometry = modifications.geometry;
 	const auto full = QRect(QPoint(), dimensions);
 	// Either the audio has to be dropped, or an empty track has to be added.
-	const auto audioChanged = (modifications.gif == hasAudio);
+	const auto audioChanged = modifications.gif
+		? hasAudio
+		: DefaultVideoAsGif(hasAudio, sourceSize);
 	return (modifications.quality > 0)
 		|| audioChanged
 		|| geometry.angle
@@ -42,7 +56,7 @@ bool VideoEdited(
 		|| !modifications.canvasMediaRect.isEmpty()
 		|| (geometry.crop.isValid() && (geometry.crop != full))
 		|| (modifications.from > 0)
-		|| ((modifications.till > 0) && (modifications.till < duration));
+		|| CutTill(modifications.till, duration);
 }
 
 Media::Encode::VideoSource ComposeVideoSource(
@@ -102,7 +116,8 @@ QImage ExtractCoverImage(
 		path,
 		content,
 		modifications.cover,
-		box);
+		box,
+		modifications.till);
 	if (frame.isNull()) {
 		return {};
 	}

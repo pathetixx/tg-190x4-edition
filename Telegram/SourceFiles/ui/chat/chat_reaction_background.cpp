@@ -15,6 +15,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <cmath>
 
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
+
+
 namespace Ui {
 namespace {
 
@@ -23,12 +27,14 @@ const ReactionBackgroundCache::Entry &LookupBackground(
 		const QColor &color,
 		int height,
 		int ratio,
-		qreal opacity) {
+		qreal opacity,
+		qreal radius) {
 	for (const auto &entry : cache.entries) {
 		if (entry.height == height
 			&& entry.ratio == ratio
 			&& entry.color == color
-			&& entry.opacity == opacity) {
+			&& entry.opacity == opacity
+			&& entry.radius == radius) {
 			return entry;
 		}
 	}
@@ -40,6 +46,7 @@ const ReactionBackgroundCache::Entry &LookupBackground(
 	entry.height = height;
 	entry.ratio = ratio;
 	entry.opacity = opacity;
+	entry.radius = radius;
 	entry.caps = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
 	entry.caps.setDevicePixelRatio(ratio);
 	entry.caps.fill(Qt::transparent);
@@ -49,7 +56,7 @@ const ReactionBackgroundCache::Entry &LookupBackground(
 		p.setPen(Qt::NoPen);
 		p.setBrush(color);
 		p.setOpacity(opacity);
-		p.drawRoundedRect(QRect(QPoint(), size), height / 2., height / 2.);
+		p.drawRoundedRect(QRect(QPoint(), size), radius, radius);
 	}
 	entry.middle = entry.caps.pixelColor(cap * ratio, height * ratio / 2);
 	return entry;
@@ -62,6 +69,7 @@ void ChatStyle::paintReactionBackground(
 		QRect rect,
 		const QColor &color) const {
 	const auto height = rect.height();
+	const auto radius = AyuUserpic::ComputeRadiusF(height);
 	const auto cap = (height + 1) / 2;
 	const auto ratio = p.device()->devicePixelRatioF();
 	const auto &matrix = p.deviceTransform();
@@ -86,7 +94,7 @@ void ChatStyle::paintReactionBackground(
 		|| (p.hasClipping()
 			&& !p.clipPath().contains(
 				QRectF(rect).adjusted(-1., -1., 1., 1.)))) {
-		p.drawRoundedRect(rect, height / 2., height / 2.);
+		p.drawRoundedRect(rect, radius, radius);
 		return;
 	}
 	const auto opacity = p.opacity();
@@ -98,7 +106,8 @@ void ChatStyle::paintReactionBackground(
 		color,
 		height,
 		int(ratio),
-		opacity);
+		opacity,
+		radius);
 	const auto left = QRect(rect.topLeft(), QSize(cap, height));
 	const auto right = left.translated(rect.width() - cap, 0);
 	const auto source = QRect(QPoint(), left.size() * entry.ratio);

@@ -1771,6 +1771,8 @@ void MusicAttachBox(
 
 		auto action = actionFactory();
 		ApplySendOptions(action.options, options);
+		action.options.groupEphemeralFileCommand
+			= options.groupEphemeralFileCommand;
 		action.clearDraft = false;
 		action.replyTo = replyTo;
 
@@ -1831,6 +1833,11 @@ void MusicAttachBox(
 		if (ephemeralReply && items.size() > 1) {
 			controller->showToast(
 				tr::lng_ephemeral_reply_single_message(tr::now));
+			return;
+		} else if (items.size() > 1
+			&& IsEphemeralCommandFileCaption(action.history, text)) {
+			controller->showToast(
+				tr::lng_ephemeral_command_single_message(tr::now));
 			return;
 		}
 

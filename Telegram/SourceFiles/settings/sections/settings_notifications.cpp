@@ -67,6 +67,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ui/ayu_userpic.h"
+#include "base/unixtime.h"
+#include "data/notify/data_peer_notify_settings.h"
 
 
 namespace Settings {
@@ -102,11 +104,10 @@ private:
 
 };
 
-SplitToggle SetupSplitToggle(
+not_null<Ui::SettingsButton*> AddNotificationButton(
 		not_null<Ui::VerticalLayout*> container,
 		rpl::producer<QString> title,
 		const style::icon *icon,
-		bool checked,
 		rpl::producer<QString> details) {
 	const auto button = AddButtonWithIcon(
 		container,
@@ -147,6 +148,21 @@ SplitToggle SetupSplitToggle(
 			size.height() - padding.bottom() - label->height());
 	}, label->lifetime());
 
+	return button;
+}
+
+SplitToggle SetupSplitToggle(
+		not_null<Ui::VerticalLayout*> container,
+		rpl::producer<QString> title,
+		const style::icon *icon,
+		bool checked,
+		rpl::producer<QString> details) {
+	const auto button = AddNotificationButton(
+		container,
+		std::move(title),
+		icon,
+		std::move(details));
+	const auto &st = st::settingsNotificationType;
 	const auto toggle = Ui::CreateChild<Ui::SettingsButton>(
 		button.get(),
 		nullptr,
@@ -190,6 +206,14 @@ SplitToggle SetupSplitToggle(
 	}, toggle->lifetime());
 
 	return { button, toggle, checkView };
+}
+
+[[nodiscard]] bool MutedTemporarily(
+		const Data::PeerNotifySettings &settings) {
+	constexpr auto kForeverAfter = TimeId(365 * 86400);
+	const auto left = settings.muteUntil().value_or(0)
+		- base::unixtime::now();
+	return (left > 0) && (left < kForeverAfter);
 }
 
 [[nodiscard]] not_null<Ui::SettingsButton*> AddTypeButton(
@@ -245,6 +269,14 @@ SplitToggle SetupSplitToggle(
 	button->setClickedCallback([=] {
 		showOther(NotificationsType::Id(type));
 	});
+	NotificationsEnabledForTypeValue(
+		session,
+		type
+	) | rpl::on_next([=](bool enabled) {
+		checkView->setChecked(enabled, anim::type::normal);
+		checkView->setClock(
+			MutedTemporarily(settings->defaultSettings(type)));
+	}, toggleButton->lifetime());
 
 	const auto toggle = crl::guard(toggleButton, [=] {
 		const auto enabled = !checkView->checked();
@@ -408,20 +440,32 @@ void NotificationsCount::paintEvent(QPaintEvent *e) {
 	}
 
 	// support for top center notifications
-	auto sampleLeft = screenRect.x() + screenRect.width() / 2 - st::notificationSampleSize.width() / 2;
+	const auto sampleLeft = screenRect.x()
+		+ screenRect.width() / 2
+		- st::notificationSampleSize.width() / 2;
 	auto sampleTop = screenRect.y() + st::notificationsSampleTopSkip;
-	if (static_cast<int>(_chosenCorner) == 4) {
-		auto count = _oldCount;
-		for (int i = 0; i != kMaxNotificationsCount; ++i) {
-			auto opacity = _sampleOpacities[i].value((i < count) ? 1. : 0.);
-			p.setOpacity(opacity);
-			Ui::DrawPixmapLeft(p, sampleLeft, sampleTop, width(), _notificationSampleSmall);
-			sampleTop += st::notificationSampleSize.height() + st::notificationsSampleMargin;
+	if (Core::Settings::IsTopCenterCorner(_chosenCorner)) {
+		const auto count = _oldCount;
+		for (auto i = 0; i != kMaxNotificationsCount; ++i) {
+			p.setOpacity(_sampleOpacities[i].value((i < count) ? 1. : 0.));
+			Ui::DrawPixmapLeft(
+				p,
+				sampleLeft,
+				sampleTop,
+				width(),
+				_notificationSampleSmall);
+			sampleTop += st::notificationSampleSize.height()
+				+ st::notificationsSampleMargin;
 		}
 		p.setOpacity(1.);
 	} else {
 		p.setOpacity(st::notificationSampleOpacity);
-		Ui::DrawPixmapLeft(p, sampleLeft, sampleTop, width(), _notificationSampleSmall);
+		Ui::DrawPixmapLeft(
+			p,
+			sampleLeft,
+			sampleTop,
+			width(),
+			_notificationSampleSmall);
 		p.setOpacity(1.);
 	}
 }
@@ -480,7 +524,12 @@ void NotificationsCount::prepareNotificationSampleSmall() {
 		auto padding = height / 8;
 		auto userpicSize = height - 2 * padding;
 		p.setBrush(st::notificationSampleUserpicFg);
-		AyuUserpic::PaintShape(p, QRectF(style::rtlrect(padding, padding, userpicSize, userpicSize, width)));
+		AyuUserpic::PaintShape(p, QRectF(style::rtlrect(
+			padding,
+			padding,
+			userpicSize,
+			userpicSize,
+			width)));
 
 		auto rowLeft = height;
 		auto rowHeight = padding;
@@ -838,8 +887,8 @@ void NotifyPreview::paint(QPainter &p, int x, int y) {
 
 	if (_nameShown) {
 		auto hq = PainterHighQualityEnabler(p);
-		const auto r = AyuUserpic::ComputeRadiusF(userpic.width());
 		p.save();
+		const auto r = AyuUserpic::ComputeRadiusF(userpic.width());
 		auto clip = QPainterPath();
 		clip.addRoundedRect(QRectF(userpic), r, r);
 		p.setClipPath(clip, Qt::IntersectClip);

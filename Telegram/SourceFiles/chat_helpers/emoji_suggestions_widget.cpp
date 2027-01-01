@@ -115,7 +115,6 @@ private:
 
 	[[nodiscard]] int scrollCurrent() const;
 	void scrollTo(int value, anim::type animated = anim::type::instant);
-	void stopAnimations();
 
 	[[nodiscard]] not_null<Ui::Text::CustomEmoji*> resolveCustomEmoji(
 		not_null<DocumentData*> document);
@@ -565,11 +564,6 @@ void SuggestionsWidget::scrollTo(int value, anim::type animated) {
 	update();
 }
 
-void SuggestionsWidget::stopAnimations() {
-	_scrollValue = _scrollAnimation.value(_scrollValue);
-	_scrollAnimation.stop();
-}
-
 void SuggestionsWidget::setPressed(int pressed) {
 	if (pressed >= _rows.size()) {
 		pressed = -1;
@@ -954,7 +948,10 @@ SuggestionsQuery SuggestionsController::getEmojiQuery() {
 	for (auto i = length; i != 0;) {
 		if (text[--i] == ':') {
 			const auto previous = (i > 0) ? text[i - 1] : QChar(0);
-			if (i > 0 && (previous.isLetter() || previous.isDigit())) {
+			if (i > 0
+				&& (previous.isLetter()
+					|| previous.isDigit()
+					|| previous == ':')) {
 				return QString();
 			} else if (i + 1 == length || text[i + 1].isSpace()) {
 				return QString();

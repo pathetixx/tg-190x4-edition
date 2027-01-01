@@ -6,17 +6,33 @@
 // Copyright @Radolyn, 2026
 #include "ayu/utils/rc_manager.h"
 
-#include <QJsonArray>
-#include <qjsondocument.h>
-#include <QTimer>
+#include "ayu/ayu_settings.h"
+
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QTimer>
+
+#include <chrono>
 
 namespace {
 
 constexpr auto kPrimaryUrl = "https://update.ayugram.one/rc/current/desktop2";
 constexpr auto kExteraUrl = "https://api.exteragram.app/api/v1/profiles/compact";
-constexpr auto kFetchTimeout = 15 * 1000;
+constexpr auto kFetchTimeout = std::chrono::seconds(15);
+constexpr auto kRefreshInterval = 60 * 60 * 1000;
 
+void ReadNonEmptyString(
+		const QJsonObject &root,
+		const QString &key,
+		QString &to) {
+	const auto value = root.value(key).toString();
+	if (!value.isEmpty()) {
+		to = value;
+	}
 }
+
+} // namespace
 
 std::unordered_set<ID> default_developers = {
 	139303278, 168769611, 668557709, 880708503, 963080346, 1156270028, 1282540315, 1348136086, 1374434073, 1752394339,
@@ -34,11 +50,19 @@ void RCManager::start() {
 	DEBUG_LOG(("RCManager: starting"));
 	_manager = std::make_unique<QNetworkAccessManager>();
 
-	makeRequest();
-
 	_timer = new QTimer(this);
 	connect(_timer, &QTimer::timeout, this, &RCManager::makeRequest);
-	_timer->start(60 * 60 * 1000); // 1 hour
+
+	AyuSettings::getInstance().reduceNetworkActivityValue(
+	) | rpl::on_next([=](bool disabled) {
+		if (disabled) {
+			_timer->stop();
+			clearSentRequest();
+		} else {
+			makeRequest();
+			_timer->start(kRefreshInterval);
+		}
+	}, _lifetime);
 }
 
 void RCManager::makeRequest() {
@@ -57,21 +81,17 @@ void RCManager::sendRequest() {
 	clearSentRequest();
 
 	auto request = QNetworkRequest(QUrl(url));
-	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+	request.setAttribute(
+		QNetworkRequest::RedirectPolicyAttribute,
+		QNetworkRequest::NoLessSafeRedirectPolicy);
 	request.setTransferTimeout(kFetchTimeout);
 	_reply = _manager->get(request);
-	connect(_reply,
-			&QNetworkReply::finished,
-			[=]
-			{
-				gotResponse();
-			});
-	connect(_reply,
-			&QNetworkReply::errorOccurred,
-			[=](auto e)
-			{
-				gotFailure(e);
-			});
+	connect(_reply, &QNetworkReply::finished, this, [=] {
+		gotResponse();
+	});
+	connect(_reply, &QNetworkReply::errorOccurred, this, [=](auto e) {
+		gotFailure(e);
+	});
 }
 
 bool RCManager::tryRetryWithExteraFallback() {
@@ -172,40 +192,23 @@ bool RCManager::applyResponse(const QByteArray &response) {
 			continue;
 		}
 		const auto badgeData = badgeObj.toObject();
-		CustomBadge customBadge;
-		if (const auto emojiStatusId = badgeData.value("documentId").toVariant().toLongLong()) {
-			customBadge.emojiStatusId = EmojiStatusId(emojiStatusId);
-		} else {
+		const auto emojiStatusId = badgeData.value(
+			"documentId").toVariant().toLongLong();
+		if (!emojiStatusId) {
 			continue;
 		}
-		if (const auto text = badgeData.value("text").toString(); !text.isEmpty()) {
-			customBadge.text = text;
-		}
-		_customBadges[id] = customBadge;
+		_customBadges[id] = CustomBadge{
+			.emojiStatusId = EmojiStatusId(emojiStatusId),
+			.text = badgeData.value("text").toString(),
+		};
 	}
 
-	if (const auto donateUsername = root.value("donateUsername"); donateUsername.isString()) {
-		if (const auto value = donateUsername.toString(); !value.isEmpty()) {
-			_donateUsername = value;
-		}
-	}
-	if (const auto donateAmountUsd = root.value("donateAmountUsd"); donateAmountUsd.isString()) {
-		if (const auto value = donateAmountUsd.toString(); !value.isEmpty()) {
-			_donateAmountUsd = value;
-		}
-	}
-	if (const auto donateAmountTon = root.value("donateAmountTon"); donateAmountTon.isString()) {
-		if (const auto value = donateAmountTon.toString(); !value.isEmpty()) {
-			_donateAmountTon = value;
-		}
-	}
-	if (const auto donateAmountRub = root.value("donateAmountRub"); donateAmountRub.isString()) {
-		if (const auto value = donateAmountRub.toString(); !value.isEmpty()) {
-			_donateAmountRub = value;
-		}
-	}
+	ReadNonEmptyString(root, u"donateUsername"_q, _donateUsername);
+	ReadNonEmptyString(root, u"donateAmountUsd"_q, _donateAmountUsd);
+	ReadNonEmptyString(root, u"donateAmountTon"_q, _donateAmountTon);
+	ReadNonEmptyString(root, u"donateAmountRub"_q, _donateAmountRub);
 
-	initialized = true;
+	_initialized = true;
 
 	LOG(("RCManager: Loaded %1 developers, %2 official channels"
 	).arg(_developers.size()).arg(_officialChannels.size()));
@@ -237,6 +240,7 @@ void RCManager::clearSentRequest() {
 }
 
 RCManager::~RCManager() {
+	_lifetime.destroy();
 	clearSentRequest();
 	_manager = nullptr;
 }

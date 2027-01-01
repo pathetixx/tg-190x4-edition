@@ -50,6 +50,11 @@ class ChatStyle;
 struct BubblePattern;
 struct ReactionBackgroundCache;
 
+enum class ChatSurface : uchar {
+	Wallpaper,
+	Page,
+};
+
 inline constexpr auto kColorPatternsCount = Text::kMaxQuoteOutlines;
 inline constexpr auto kColorIndexCount = uint8(1 << 6);
 inline constexpr auto kSimpleColorIndexCount = uint8(7);
@@ -86,6 +91,7 @@ struct MessageStyle {
 	style::icon tailRight = { Qt::Uninitialized };
 	style::icon historyRepliesIcon = { Qt::Uninitialized };
 	style::icon historyViewsIcon = { Qt::Uninitialized };
+	style::icon historyForwardsIcon = { Qt::Uninitialized };
 	style::icon historyPinIcon = { Qt::Uninitialized };
 	style::icon historySilentIcon = { Qt::Uninitialized };
 	style::icon historySentIcon = { Qt::Uninitialized };
@@ -364,7 +370,10 @@ public:
 	ChatStyle &operator=(const ChatStyle &other) = delete;
 	~ChatStyle();
 
-	void apply(not_null<ChatTheme*> theme);
+	void apply(
+		not_null<ChatTheme*> theme,
+		ChatSurface surface = ChatSurface::Wallpaper,
+		Fn<bool()> isClassic = nullptr);
 	void applyCustomPalette(const style::palette *palette);
 	void applyAdjustedServiceBg(QColor serviceBg);
 	void paintReactionBackground(
@@ -374,6 +383,12 @@ public:
 
 	[[nodiscard]] bool dark() const {
 		return _dark;
+	}
+	[[nodiscard]] ChatSurface surface() const {
+		return _surface;
+	}
+	[[nodiscard]] bool grayOutgoing() const {
+		return _grayOutgoing;
 	}
 
 	[[nodiscard]] std::span<Text::SpecialColor> highlightColors() const;
@@ -494,6 +509,9 @@ public:
 	}
 	[[nodiscard]] const style::icon &historyViewsInvertedIcon() const {
 		return _historyViewsInvertedIcon;
+	}
+	[[nodiscard]] const style::icon &historyForwardsInvertedIcon() const {
+		return _historyForwardsInvertedIcon;
 	}
 	[[nodiscard]] const style::icon &historyViewsSendingIcon() const {
 		return _historyViewsSendingIcon;
@@ -756,6 +774,7 @@ private:
 	style::TextPalette _priceTagTextPalette;
 	style::icon _historyRepliesInvertedIcon = { Qt::Uninitialized };
 	style::icon _historyViewsInvertedIcon = { Qt::Uninitialized };
+	style::icon _historyForwardsInvertedIcon = { Qt::Uninitialized };
 	style::icon _historyViewsSendingIcon = { Qt::Uninitialized };
 	style::icon _historyViewsSendingInvertedIcon = { Qt::Uninitialized };
 	style::icon _historyPinInvertedIcon = { Qt::Uninitialized };
@@ -787,7 +806,10 @@ private:
 	ColorIndicesCompressed _colorIndices;
 
 	bool _dark = false;
+	bool _grayOutgoing = false;
+	ChatSurface _surface = ChatSurface::Wallpaper;
 	int _paletteVersion = 0;
+	Fn<bool()> _isClassic;
 
 	rpl::event_stream<> _paletteChanged;
 

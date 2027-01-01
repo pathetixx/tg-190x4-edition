@@ -350,7 +350,11 @@ int ItemMessage::type() const {
 }
 
 bool ItemMessage::animated() const {
-	return _cutout && _clip && _clip->animated();
+	if (!_cutout || !_clip || !_clip->animated()) {
+		return false;
+	}
+	const auto &path = _clip->source()->path;
+	return path.isEmpty() || QFile::exists(path);
 }
 
 bool ItemMessage::hasContent() const {
@@ -487,9 +491,13 @@ void ItemMessage::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
 }
 
 std::shared_ptr<ItemBase> ItemMessage::duplicate(ItemBase::Data data) const {
+	const auto item = _source->item();
+	const auto source = (item && MessageToRender(item) != item)
+		? std::make_shared<MessageSource>(item)
+		: _source;
 	auto result = std::make_shared<ItemMessage>(
-		_source,
-		std::make_unique<MessageRenderer>(_source),
+		source,
+		std::make_unique<MessageRenderer>(source),
 		std::move(data),
 		_dark,
 		_videoOptions);

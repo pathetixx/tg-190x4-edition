@@ -11,11 +11,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_photo.h"
 #include "history/view/media/history_view_media.h"
 
-class QPainter;
-
 // AyuGram includes
 #include "ui/effects/animations.h"
 
+
+class QPainter;
 
 namespace Data {
 class Media;
@@ -106,6 +106,7 @@ public:
 	}
 	QRect groupItemRect(int index) const override;
 	bool enforceBubbleWidth() const override;
+	int bubbleWidthLimit() const override;
 	int contributedMaxMonospaceWidth() const override;
 
 	void stopAnimation() override;

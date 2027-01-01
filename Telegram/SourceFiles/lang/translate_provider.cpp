@@ -46,7 +46,8 @@ base::options::option<QString> OptionTranslateUrlTemplate({
 namespace Ui {
 
 std::unique_ptr<TranslateProvider> CreateTranslateProvider(
-		not_null<Main::Session*> session) {
+		not_null<Main::Session*> session,
+		Fn<QString()> ref) {
 	const auto urlTemplate = OptionTranslateUrlTemplate.value();
 	if (!urlTemplate.isEmpty()
 		&& urlTemplate.contains(u"%q"_q)) {
@@ -56,6 +57,7 @@ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
 	switch (provider) {
 	case TranslationProvider::Google:
 	case TranslationProvider::Yandex:
+	case TranslationProvider::Microsoft:
 		return CreateAyuTranslateProvider(session, provider);
 	case TranslationProvider::Native:
 		if (auto native = Platform::CreateTranslateProvider()) {
@@ -65,7 +67,7 @@ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
 	case TranslationProvider::Telegram:
 		break;
 	}
-	return CreateMTProtoTranslateProvider(session);
+	return CreateMTProtoTranslateProvider(session, std::move(ref));
 }
 
 TranslateProviderRequest PrepareTranslateProviderRequest(

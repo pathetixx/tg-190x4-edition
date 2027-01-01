@@ -20,6 +20,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_dialogs.h"
 #include "styles/style_widgets.h"
 
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
+
+
 namespace Ui::Skeleton {
 
 Line::Line(int thickness, int skip, const QColor &color)
@@ -98,10 +102,10 @@ void TextRow::paint(QPainter &p, int width) {
 }
 
 void PaintPeerPhoto(QPainter &p, const style::PeerListItem &st) {
-	p.drawEllipse(
+	AyuUserpic::PaintShape(
+		p,
 		st.photoPosition.x(),
 		st.photoPosition.y(),
-		st.photoSize,
 		st.photoSize);
 }
 

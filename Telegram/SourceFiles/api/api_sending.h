@@ -14,9 +14,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <vector>
 
 class History;
+class HistoryItem;
 class PhotoData;
 class DocumentData;
 struct FilePrepareResult;
+struct SendingAlbum;
 
 namespace Main {
 class Session;
@@ -31,10 +33,17 @@ struct MusicSelectionItem {
 	Data::FileOrigin origin;
 };
 
+[[nodiscard]] bool IsEphemeralCommandMedia(const MessageToSend &message);
+
 void SendExistingDocument(
 	MessageToSend &&message,
 	not_null<DocumentData*> document,
 	std::optional<MsgId> localMessageId = std::nullopt);
+
+void ForwardSavedMusic(
+	SendAction action,
+	not_null<HistoryItem*> item,
+	Fn<void(bool)> done);
 
 void SendMusicSelection(
 	MessageToSend &&message,
@@ -63,8 +72,17 @@ void FillMessagePostFlags(
 	SendAction &action,
 	int &starsPaid);
 
+[[nodiscard]] TextWithEntities PrepareConfirmedFileCaption(
+	not_null<History*> history,
+	const TextWithTags &caption);
+
 void SendConfirmedFile(
 	not_null<Main::Session*> session,
 	const std::shared_ptr<FilePrepareResult> &file);
+
+void FailAlbumUpload(
+	not_null<Main::Session*> session,
+	not_null<SendingAlbum*> album,
+	const QString &error);
 
 } // namespace Api

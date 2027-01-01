@@ -812,10 +812,37 @@ void AddLottieIconWithCircle(
 void AddPremiumStar(
 		not_null<Button*> button,
 		bool credits,
-		Fn<bool()>) {
+		Fn<bool()> isPaused) {
 	const auto stops = credits
 		? Ui::Premium::CreditsIconGradientStops()
 		: Ui::Premium::ButtonGradientStops();
+
+	const auto ministarsContainer = Ui::CreateChild<Ui::RpWidget>(button);
+	const auto &buttonSt = button->st();
+	const auto fullHeight = buttonSt.height
+		+ rect::m::sum::v(buttonSt.padding);
+	ministarsContainer->resize(fullHeight, fullHeight);
+	using Particles = Ui::Premium::StarParticles;
+	constexpr auto kParticleCount = 16;
+	auto &lifetime = ministarsContainer->lifetime();
+	const auto particles = lifetime.make_state<Particles>(
+		[=](const QRect &) { ministarsContainer->update(); },
+		kParticleCount);
+	particles->setColors(stops.front().second, stops.back().second);
+	if (credits) {
+		particles->setGlyph(Particles::Glyph::Star);
+	}
+	ministarsContainer->paintOn([=](QPainter &p) {
+		constexpr auto kParticleScale = 0.5;
+		const auto field = QRectF(ministarsContainer->rect());
+		p.translate(field.center());
+		p.scale(kParticleScale, kParticleScale);
+		p.translate(-field.center());
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		// remove cringe stars animation
+		particles->setPaused(true);
+		// particles->paint(p, field);
+	});
 
 	const auto badge = Ui::CreateChild<Ui::RpWidget>(button.get());
 
@@ -847,6 +874,10 @@ void AddPremiumStar(
 			button->st().iconLeft
 				+ (st::menuIconShop.width() - badge->width()) / 2,
 			(s.height() - badge->height()) / 2);
+		ministarsContainer->moveToLeft(
+			button->st().iconLeft
+				+ (st::menuIconShop.width() - fullHeight) / 2,
+			0);
 	}, badge->lifetime());
 }
 

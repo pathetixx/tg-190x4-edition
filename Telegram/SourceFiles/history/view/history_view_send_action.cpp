@@ -18,11 +18,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_dialogs.h"
 
+#include <QtGui/QPainter>
+
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/features/filters/filters_controller.h"
 
-#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {

@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rp_widget.h"
 
 class History;
+struct HistoryTranscription;
 
 namespace style {
 struct RecordBar;
@@ -30,6 +31,7 @@ class Show;
 namespace Data {
 class DraftKey;
 struct AiComposeTone;
+struct Draft;
 } // namespace Data
 
 namespace Ui {
@@ -55,12 +57,22 @@ void DropSentDraft(
 	Data::DraftKey key,
 	not_null<const Ui::InputField*> field,
 	const TextWithTags *sent);
+[[nodiscard]] std::unique_ptr<Data::Draft> TakeHeldDraft(
+	not_null<History*> history,
+	Data::DraftKey key,
+	not_null<const Ui::InputField*> field);
 
 class VoiceLiveText final : public Ui::RpWidget {
 public:
 	struct Trim {
 		float64 from = 0.;
 		float64 till = std::numeric_limits<float64>::infinity();
+	};
+	struct Dictation {
+		std::vector<Speech::Recognizer::Unit> kept;
+		Trim trim;
+		float64 origin = 0.;
+		float64 start = 0.;
 	};
 
 	VoiceLiveText(
@@ -77,6 +89,8 @@ public:
 	void pause();
 	void resume(float64 shift);
 	void setTrim(Trim trim, bool dragging);
+	void trimApplied(float64 origin);
+	[[nodiscard]] std::optional<Dictation> dictation() const;
 	[[nodiscard]] bool handlesKeys() const;
 	[[nodiscard]] base::unique_qptr<Ui::RpWidget> createGhost();
 
@@ -177,6 +191,7 @@ private:
 	Extent _to;
 	Trim _trim;
 	std::optional<Trim> _drag;
+	float64 _origin = 0.;
 	float64 _start = 0.;
 	float64 _glow = 0.;
 	crl::time _rebuildDuration = 0;
@@ -187,7 +202,13 @@ private:
 	bool _styling = false;
 	bool _originalFixed = false;
 	bool _completing = false;
+	bool _uncertain = false;
+	bool _cut = false;
 
 };
+
+[[nodiscard]] HistoryTranscription ComposeTranscription(
+	const VoiceLiveText::Dictation &dictation,
+	not_null<const Speech::Recognizer*> recognizer);
 
 } // namespace HistoryView::Controls

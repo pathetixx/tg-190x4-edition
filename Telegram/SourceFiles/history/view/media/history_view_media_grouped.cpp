@@ -25,14 +25,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_chat.h"
 
+#include <QtGui/QPainter>
+
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/features/message_shot/message_shot.h"
 
-#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {
+
+constexpr auto kDeletedAnimationDuration = crl::time(500);
+constexpr auto kDeletedOpacity = 0.7;
 
 [[nodiscard]] bool IsHostedInstantViewMedia(not_null<const Element*> parent) {
 	return parent->Get<InstantViewMediaRuntime>() != nullptr;
@@ -93,9 +97,11 @@ GroupedMedia::GroupedMedia(
 	const auto count = std::min(int(items.size()), kMaxSize);
 	for (auto i = 0; i != count; ++i) {
 		const auto item = items[i];
-		if (const auto media = item->media();
-				media && item->computeUnavailableReason().isEmpty()) {
-			appendPart(media, i);
+		if (!item->media()) {
+			continue; // AyuGram: fix ebe44780-7c8b-4964-ba31-b747c947254f
+		}
+		if (item->computeUnavailableReason().isEmpty()) {
+			appendPart(item->media(), i);
 		}
 	}
 
@@ -159,12 +165,15 @@ QSize GroupedMedia::countOptimalSize() {
 			media->initDimensions();
 			accumulate_max(maxWidth, media->maxWidth());
 		}
+		const auto infoOnBottom = isBubbleBottom();
 		auto index = 0;
 		for (const auto &part : _parts) {
 			const auto last = (++index == _parts.size());
 			accumulate_max(
 				maxWidth,
-				part.content->widenGroupingMaxWidth(maxWidth, last));
+				part.content->widenGroupingMaxWidth(
+					maxWidth,
+					last && infoOnBottom));
 		}
 	}
 	auto index = 0;
@@ -202,7 +211,7 @@ QSize GroupedMedia::countOptimalSize() {
 			|| (views
 				&& (views->views.count >= 0 || views->replies.count > 0))
 			|| displayedEditBadge()) {
-			minHeight += st::msgDateFont->height - st::msgDateDelta.y();
+			minHeight += _parent->skipBlockHeight();
 		}
 	}
 
@@ -249,7 +258,7 @@ QSize GroupedMedia::countCurrentSize(int newWidth) {
 			|| (views
 				&& (views->views.count >= 0 || views->replies.count > 0))
 			|| displayedEditBadge()) {
-			newHeight += st::msgDateFont->height - st::msgDateDelta.y();
+			newHeight += _parent->skipBlockHeight();
 		}
 	}
 
@@ -288,6 +297,15 @@ Ui::BubbleRounding GroupedMedia::applyRoundingSides(
 QMargins GroupedMedia::groupedPadding() const {
 	if (_mode != Mode::Column) {
 		return QMargins();
+	} else if (_parent->bubbleless()) {
+		const auto &last = _parts.back();
+		return QMargins(
+			0,
+			-_parts.front().content->paddingForGrouping().top(),
+			0,
+			(last.item->emptyText()
+				? -last.content->paddingForGrouping().bottom()
+				: 0));
 	}
 	const auto normal = st::msgFileLayout.padding;
 	const auto grouped = st::msgFileLayoutGrouped.padding;
@@ -419,23 +437,17 @@ void GroupedMedia::draw(QPainter &p, const PaintContext &context) const {
 	auto fullRect = QRect();
 	const auto subpartHighlight = IsSubGroupSelection(highlight);
 
-	auto anyDeleted = false;
-	const auto &settings = AyuSettings::getInstance();
-	const auto perItemOpacityEnabled = settings.semiTransparentDeletedMessages();
+	const auto perItemOpacityEnabled = AyuSettings::getInstance()
+		.semiTransparentDeletedMessages();
 	if (!perItemOpacityEnabled) {
 		for (const auto &part : _parts) {
 			part.deletedAnimation.stop();
 		}
 	}
-	if (perItemOpacityEnabled) {
-		for (const auto &part : _parts) {
-			if (part.item->isDeleted()) {
-				anyDeleted = true;
-			}
-		}
-	}
 	const auto perItemDeletedOpacity = perItemOpacityEnabled
-		&& anyDeleted;
+		&& ranges::any_of(_parts, [](const Part &part) {
+			return part.item->isDeleted();
+		});
 	const auto elementDeletedOpacity = perItemDeletedOpacity
 		? _parent->deletedOpacity()
 		: 1.;
@@ -466,49 +478,44 @@ void GroupedMedia::draw(QPainter &p, const PaintContext &context) const {
 		if (!part.cache.isNull()) {
 			wasCache = true;
 		}
-		if (perItemDeletedOpacity && part.item->isDeleted()) {
+		const auto savedOpacity = p.opacity();
+		const auto deleted = perItemDeletedOpacity && part.item->isDeleted();
+		if (deleted) {
 			if (part.item->wasDeletedAnimated()
 				&& !part.deletedAnimation.animating()) {
 				part.deletedAnimation.start(
 					[parent = _parent] {
-						if (!AyuSettings::getInstance().semiTransparentDeletedMessages()) {
+						if (!AyuSettings::getInstance()
+								.semiTransparentDeletedMessages()) {
 							return false;
 						}
 						parent->repaint();
 						return true;
 					},
 					1.,
-					0.7,
-					500,
+					kDeletedOpacity,
+					kDeletedAnimationDuration,
 					anim::easeOutCubic);
 				part.item->markDeletedAnimated();
 			}
-			const auto itemOpacity = part.deletedAnimation.value(0.7);
+			const auto itemOpacity = part.deletedAnimation.value(
+				kDeletedOpacity);
 			const auto adjustedOpacity = (elementDeletedOpacity > 0.)
 				? (itemOpacity / elementDeletedOpacity)
 				: 0.;
-			const auto savedOp = p.opacity();
-			p.setOpacity(savedOp * adjustedOpacity);
-			part.content->drawGrouped(
-				p,
-				partContext,
-				part.geometry.translated(0, groupPadding.top()),
-				part.sides,
-				applyRoundingSides(rounding, part.sides),
-				highlightOpacity,
-				&part.cacheKey,
-				&part.cache);
-			p.setOpacity(savedOp);
-		} else {
-			part.content->drawGrouped(
-				p,
-				partContext,
-				part.geometry.translated(0, groupPadding.top()),
-				part.sides,
-				applyRoundingSides(rounding, part.sides),
-				highlightOpacity,
-				&part.cacheKey,
-				&part.cache);
+			p.setOpacity(savedOpacity * adjustedOpacity);
+		}
+		part.content->drawGrouped(
+			p,
+			partContext,
+			part.geometry.translated(0, groupPadding.top()),
+			part.sides,
+			applyRoundingSides(rounding, part.sides),
+			highlightOpacity,
+			&part.cacheKey,
+			&part.cache);
+		if (deleted) {
+			p.setOpacity(savedOpacity);
 		}
 		if (!part.cache.isNull()) {
 			nowCache = true;
@@ -533,7 +540,9 @@ void GroupedMedia::draw(QPainter &p, const PaintContext &context) const {
 	if (_parent->media() == this && (!_parent->hasBubble() || isBubbleBottom())) {
 		auto fullRight = width();
 		auto fullBottom = height();
-		if (needInfoDisplay() && !AyuFeatures::MessageShot::ignoreRender(AyuFeatures::MessageShot::RenderPart::Date)) {
+		if (needInfoDisplay()
+			&& !AyuFeatures::MessageShot::ignoreRender(
+				AyuFeatures::MessageShot::RenderPart::Date)) {
 			_parent->drawInfo(
 				p,
 				context,
@@ -930,6 +939,12 @@ std::optional<PaidInformation> GroupedMedia::paidInformation() const {
 
 bool GroupedMedia::enforceBubbleWidth() const {
 	return _mode == Mode::Grid;
+}
+
+int GroupedMedia::bubbleWidthLimit() const {
+	return (_mode == Mode::Column && _parent->bubbleless())
+		? maxWidth()
+		: 0;
 }
 
 int GroupedMedia::contributedMaxMonospaceWidth() const {

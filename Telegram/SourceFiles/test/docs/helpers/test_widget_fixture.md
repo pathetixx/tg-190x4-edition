@@ -427,7 +427,8 @@ packs, the fixture and the seams they use need no change for it.
   Telegram has no `-widgethelper` entry on any platform; its
   helper, where it has one, is the separate `TelegramWidgetHelper` (**The
   shared helper** and **The Windows helper** below), whose Release build
-  contains no probe and accepts only its channel token. On Linux
+  contains no probe and accepts only its channel token, alone or followed
+  by `highlight`. On Linux
   `Telegram -widgethelper 3` starts an ordinary Telegram, which takes both
   arguments as start URLs and answers no channel, and on Windows
   `Telegram.exe -widgethelper <handle>` started an ordinary client that
@@ -1256,13 +1257,16 @@ packs, the fixture and the seams they use need no change for it.
   header and before Telegram. The C++ helper before it linked only
   libSystem and libc++; the Rust one has not been built on a Mac yet
   (twidget's `rust/PLAN.md`, stages H3 and H5).
-  Only a Debug probe value adds arguments after the `3`: the mode, the
-  client's working directory and Application Support path, as
+  Besides the lone `highlight` of a code-highlighting launch, which a
+  Debug helper's `Run()` (`_other/widget_helper.cpp`) takes before the
+  probe hook, only a Debug probe value adds arguments after the `3`: the
+  mode, the client's working directory and Application Support path, as
   [test_widget_helper_probe](test_widget_helper_probe.md) describes; the
   probe `dlopen`s its frameworks only after its listing, and its serving
   variant takes that listing while the helper renders. A Release
-  `TelegramWidgetHelper` accepts only the token: with any other argument
-  it prints `Widget helper: unexpected arguments` and exits 1, and with
+  `TelegramWidgetHelper` accepts the token alone or followed by
+  `highlight`: with anything else it prints `Widget helper: unexpected
+  arguments` and exits 1, and with
   another token, a descriptor 3 that is no socket or a failed `chdir` it
   prints `Widget helper: the channel could not be adopted` and exits 1,
   both before it reads the channel. Its build string is the number in
@@ -1636,7 +1640,8 @@ packs, the fixture and the seams they use need no change for it.
   (`mallopt(M_ARENA_MAX, 1)`) and makes the preparation of **The Linux
   lockdown** below; it makes no `chdir`. A
   Release helper refuses as on macOS: `Widget helper: unexpected
-  arguments` for any argument after the token, `Widget helper: the
+  arguments` for any argument after the token but a lone `highlight`,
+  `Widget helper: the
   channel could not be adopted` for another token or a descriptor 3 that
   is no socket. The
   Windows helper is below. It has no harness, log or account data:
@@ -1687,7 +1692,14 @@ packs, the fixture and the seams they use need no change for it.
   requires each slice's `runtime` flag and its entitlements equal to
   the file's, types included, and writes them as `kEntitlements`), and
   `TelegramWidgetHelper_bundle` copies the bundle's `Info.plist`,
-  executable and `CodeResources` into the app. An edit of the plist
+  executable and `CodeResources` into the app. A second service,
+  `Contents/XPCServices/TelegramCodeHighlighter.xpc`, serves `highlight`
+  launches: the same executable and entitlements, its `Info.plist` the
+  first's with the identifier `<main bundle id>.CodeHighlighter`, signed
+  ad hoc the same way from the built service and pinned as
+  `kBuiltHighlighterDigests`; it is staged, signed and checked wherever
+  the first is, and `sign_mac.py` refuses a Store bundle holding only one
+  of the two. An edit of the plist
   template or the entitlements relinks, re-signs and re-pins it. It links
   only libSystem and libc++. `sign_mac.py` leaves it as built for an ad
   hoc identity, since its build signature is the pin, and for a
@@ -1726,9 +1738,11 @@ packs, the fixture and the seams they use need no change for it.
   Telegram's `Launch()` (`platform/mac/widget_helper_store_mac.mm`) names
   the service after its own `[[NSBundle mainBundle] bundleIdentifier]`
   plus `.WidgetHelper`, so a copy re-identified for a test reaches its
-  own service. It builds the requirement as on direct download, before
-  it creates the channel or the connection: a certificate-signed client
-  checks each present arm64 and x86_64 slice of its
+  own service; for the lone argument `highlight` it takes
+  `.CodeHighlighter`, `TelegramCodeHighlighter.xpc` and
+  `kBuiltHighlighterDigests` instead. It builds the requirement as on
+  direct download, before it creates the channel or the connection: a
+  certificate-signed client checks each present arm64 and x86_64 slice of its
   `Contents/XPCServices/TelegramWidgetHelper.xpc` statically against
   `identifier "<main bundle id>.WidgetHelper" and certificate leaf =
   H"<SHA-1 of the client's own leaf>"`, compares the slice's signed
@@ -1835,9 +1849,10 @@ packs, the fixture and the seams they use need no change for it.
   `.com.apple.containermanagerd.metadata.plist` a shell cannot remove
   (`EPERM`; remove them in Finder), and a production-named one would
   belong to the real Telegram Lite later. Clone the Store product (`cp -c
-  -R`), set Telegram's `CFBundleIdentifier` to the test id, remove
-  `CFBundleURLTypes` and `CFBundleDocumentTypes` so that the copy never
-  becomes the `tg://` handler, set the service's `CFBundleIdentifier` to
+  -R`), set Telegram's `CFBundleIdentifier` to the test id, add
+  `LSUIElement` with the value true, remove `CFBundleURLTypes` and
+  `CFBundleDocumentTypes` so that the copy never becomes the `tg://`
+  handler, set the service's `CFBundleIdentifier` to
   `<test id>.WidgetHelper` and re-sign the service ad hoc with that
   identifier, the hardened runtime and `TelegramWidgetHelper.entitlements`
   (exactly that file: `sign_mac.py` checks it, and the stand-in-signed
@@ -1857,8 +1872,12 @@ packs, the fixture and the seams they use need no change for it.
   service gets neither. Sign each identifier with one signer only: a
   container keeps its first signer, and another one risks a container
   prompt or refusal during a run, so a leaf refusal and an ad hoc pin
-  refusal each take their own identifier. Launch with `workspace.py
-  test-run --exe "<copy>/Contents/MacOS/Telegram Lite" --portable-root
+  refusal each take their own identifier. `LSUIElement` has to be there
+  before any of these signatures, ad hoc ones included: `test-run` launches
+  such a copy as it is, without a Dock icon, and in its default hidden mode
+  refuses a Store copy without it, because it would have to sign it again.
+  Launch with `workspace.py test-run --exe
+  "<copy>/Contents/MacOS/Telegram Lite" --portable-root
   <leg> --run-dir <leg>/run`; inside the App Sandbox `HOME` and the
   single-instance socket are in the container, so `CFFIXED_USER_HOME` is
   not needed. `--env` values reach Telegram only, never the service. A
@@ -3577,7 +3596,8 @@ packs, the fixture and the seams they use need no change for it.
   `stragglers_killed_after`, and after it kills a quiet client the helper
   ends on the end of its channel, on Windows and Linux also as below. A
   run that must show no helper outlived it looks for the helper's own file
-  itself: `Contents/Helpers/TelegramWidgetHelper` on macOS,
+  itself: `Contents/Helpers/TelegramWidgetHelper` of the launched bundle
+  (`launched_exe` in the report) on macOS,
   `Contents/XPCServices/TelegramWidgetHelper.xpc/Contents/MacOS/TelegramWidgetHelper`
   in the Mac App Store build, a process whose `/proc/<pid>/exe` is the
   client's `TelegramHelpers/TelegramWidgetHelper` or libexec helper on
@@ -3870,7 +3890,10 @@ universal client's x86_64 slice and the unsigned Ninja x86_64 client each
 served from the helper's x86_64 slice with its recorded CDHash. A helper
 file without read permission failed the check three times
 (`SecCodeCopyGuestWithAttributes`, 100013) with no engine in process,
-and the next widget died latched without a fourth start; not run: a
+and the next widget died latched without a fourth start; to repeat such a
+leg, set `LSUIElement` in the client's `Info.plist` and sign it before
+taking the permission away, since `test-run` cannot make its hidden copy
+of a bundle with an unreadable helper; not run: a
 Developer ID signature or notarization, a certificate-signed Xcode build,
 a Release client, the store and packaged builds and macOS before 27.0.1.
 

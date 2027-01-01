@@ -33,10 +33,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_values.h"
 #include "info/profile/info_profile_widget.h"
 #include "info/saved/info_saved_music_widget.h"
-#include "info/saved/info_saved_music_common.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
 #include "info/info_wrap_widget.h"
+#include "info_profile_actions.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/text/custom_emoji_helper.h"
@@ -52,6 +52,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/ui/components/saved_music.h"
 
 
 namespace Info {
@@ -72,52 +73,6 @@ constexpr auto kMembersInlineMax = 5;
 	}) | rpl::take(1);
 }
 
-void AddSavedMusic(
-		not_null<Ui::VerticalLayout*> layout,
-		not_null<Controller*> controller,
-		not_null<PeerData*> peer,
-		rpl::producer<std::optional<QColor>> topBarColor) {
-	const auto wrap = layout->add(
-		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
-			layout,
-			object_ptr<Ui::VerticalLayout>(layout)));
-	wrap->toggleOn(
-		Info::Saved::SetupSavedMusic(
-			wrap->entity(),
-			controller,
-			peer,
-			std::move(topBarColor)),
-		anim::type::instant);
-}
-
-void AddAboutVerification(
-		not_null<Ui::VerticalLayout*> layout,
-		not_null<PeerData*> peer) {
-	const auto inner = layout->add(object_ptr<Ui::VerticalLayout>(layout));
-	peer->session().changes().peerFlagsValue(
-		peer,
-		Data::PeerUpdate::Flag::VerifyInfo
-	) | rpl::on_next([=] {
-		const auto info = peer->botVerifyDetails();
-		while (inner->count()) {
-			delete inner->widgetAt(0);
-		}
-		if (!info) {
-			Ui::AddDivider(inner);
-		} else {
-			auto hasMainApp = false;
-			if (const auto user = peer->asUser()) {
-				if (user->botInfo) {
-					hasMainApp = user->botInfo->hasMainApp;
-				}
-			}
-			if (!hasMainApp && !info->description.empty()) {
-				Ui::AddDividerText(inner, rpl::single(info->description));
-			}
-		}
-		inner->resizeToWidth(inner->width());
-	}, inner->lifetime());
-}
 } // namespace
 
 void AddUnofficialSecurityRiskWarning(
@@ -211,7 +166,7 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 		const auto musicPeer = _sublist
 			? _sublist->sublistPeer().get()
 			: _peer.get();
-		AddSavedMusic(
+		AddAyuSavedMusic(
 			result.data(),
 			_controller,
 			musicPeer,
@@ -220,7 +175,6 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 			AddUnofficialSecurityRiskWarning(result.data(), user);
 		}
 	}
-	AddAboutVerification(result.data(), _peer);
 
 	const auto skip = st::infoProfileSkip;
 	Ui::AddSkip(result.data(), skip);
@@ -306,14 +260,20 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 			addSplit(Type::Photo);
 			addSplit(Type::Video);
 		};
+		const auto giftsAfterFiles = _peer->isBroadcast();
+		const auto addGiftsTab = [&] {
+			if (!_topic && !_savedMessages && !_sublist) {
+				tabs.push_back(MakeGiftsTabDescriptor(_peer));
+			}
+		};
 		if (_savedMessages) {
 			tabs.push_back(MakeChatsTabDescriptor());
 		}
 		if (!_topic && !_savedMessages) {
 			tabs.push_back(MakeStoriesTabDescriptor(tabsPeer));
 		}
-		if (!_topic && !_savedMessages && !_sublist) {
-			tabs.push_back(MakeGiftsTabDescriptor(_peer));
+		if (!giftsAfterFiles) {
+			addGiftsTab();
 		}
 		if ((_peer->isChat() || _peer->isMegagroup())
 			&& !_peer->isMonoforum()
@@ -328,6 +288,9 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 			tabs.push_back(MakeSavedTabDescriptor(tabsPeer));
 		}
 		addTab(Storage::SharedMediaType::File);
+		if (giftsAfterFiles) {
+			addGiftsTab();
+		}
 		addTab(Storage::SharedMediaType::Link);
 		addTab(Storage::SharedMediaType::MusicFile);
 		tabs.push_back(MakePollsTabDescriptor(

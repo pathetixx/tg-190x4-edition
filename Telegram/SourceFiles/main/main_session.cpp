@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/unixtime.h"
 #include "calls/calls_instance.h"
+#include "chat_helpers/spellchecker_common.h"
 #include "chat_helpers/stickers_dice_pack.h"
 #include "chat_helpers/stickers_emoji_pack.h"
 #include "chat_helpers/stickers_gift_box_pack.h"
@@ -61,20 +62,20 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "support/support_helper.h"
 #include "tgw/tgw_storage.h"
 #include "ui/layers/generic_box.h"
+#include "ui/style/style_core.h"
 #include "ui/text/text_utilities.h"
 #include "wallet/wallet_panel.h"
 #include "wallet/wallet_session.h"
+#include "window/notifications_manager.h"
 #include "window/window_controller.h"
 #include "window/window_lock_widgets.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_layers.h"
 
-#include "chat_helpers/spellchecker_common.h"
-
 // AyuGram includes
-#include "ayu/ayu_settings.h"
 #include "api/api_blocked_peers.h"
+#include "ayu/ayu_settings.h"
 
 
 namespace Main {
@@ -106,28 +107,31 @@ constexpr auto kTmpPasswordReserveTime = TimeId(10);
 }
 
 void InitializeBlockedPeers(not_null<Main::Session*> session) {
-	const auto offset = std::make_shared<int>(0);
-	const auto allLoaded = std::make_shared<bool>(false);
+	struct State {
+		int offset = 0;
+		bool allLoaded = false;
+	};
+	const auto state = std::make_shared<State>();
 	const auto applySlice = [=](
 			const Api::BlockedPeers::Slice &slice,
 			auto self) -> void {
 		if (slice.list.empty()) {
-			*allLoaded = true;
+			state->allLoaded = true;
 		}
 
-		*offset += slice.list.size();
+		state->offset += slice.list.size();
 		for (const auto &item : slice.list) {
 			if (const auto peer = session->data().peerLoaded(item.id)) {
 				peer->setIsBlocked(true);
 			}
 		}
-		if (*offset >= slice.total) {
-			*allLoaded = true;
+		if (state->offset >= slice.total) {
+			state->allLoaded = true;
 		}
 
-		if (!*allLoaded) {
+		if (!state->allLoaded) {
 			session->api().blockedPeers().request(
-				*offset,
+				state->offset,
 				[=](const Api::BlockedPeers::Slice &slice) {
 					self(slice, self);
 				});
@@ -248,7 +252,12 @@ Session::Session(
 		_selfUserpicView = view.cloud;
 	}, lifetime());
 
-	crl::on_main_queue(this, { [=] {
+	// Storage::Account uses Main::Account::session() in those methods.
+	// So they can't be called during Main::Session construction.
+	//
+	// They are deferred via crl::on_main which fires after the
+	// constructor returns and _session is set.
+	crl::on_main(this, [=] {
 		using Flag = Data::PeerUpdate::Flag;
 		changes().peerUpdates(
 			_user,
@@ -277,36 +286,37 @@ Session::Session(
 				});
 			saveSettingsDelayed();
 		}
-	}, [=] {
-		// Storage::Account uses Main::Account::session() in those methods.
-		// So they can't be called during Main::Session construction.
-		//
-		// They are deferred via crl::on_main which fires after the
-		// constructor returns and _session is set.
-		//
-		// Steps are chained via crl::on_main so that paint events
-		// can be processed between heavy file reads.
-		local().readInstalledStickers();
-	}, [=] {
-		local().readInstalledMasks();
-	}, [=] {
-		local().readInstalledCustomEmoji();
-	}, [=] {
-		local().readFeaturedStickers();
-	}, [=] {
-		local().readFeaturedCustomEmoji();
-	}, [=] {
-		local().readRecentStickers();
-		local().readRecentMasks();
-		local().readFavedStickers();
-		local().readSavedGifs();
-	}, [=] {
-		data().stickers().notifyUpdated(Data::StickersType::Stickers);
-		data().stickers().notifyUpdated(Data::StickersType::Masks);
-		data().stickers().notifyUpdated(Data::StickersType::Emoji);
-		data().stickers().notifySavedGifsUpdated();
-		DEBUG_LOG(("Init: Account stored data load finished."));
-	} }).dispatch();
+
+		const auto load = [=] {
+			crl::on_main_queue(
+				this,
+				{
+					[=] { local().readInstalledStickers(); },
+					[=] { local().readInstalledMasks(); },
+					[=] { local().readInstalledCustomEmoji(); },
+					[=] {
+						local().readRecentStickers();
+						local().readRecentMasks();
+						local().readFavedStickers();
+						local().readSavedGifs();
+					},
+					[=] {
+						using Type = Data::StickersType;
+						data().stickers().notifyUpdated(Type::Stickers);
+						data().stickers().notifyUpdated(Type::Masks);
+						data().stickers().notifyUpdated(Type::Emoji);
+						data().stickers().notifySavedGifsUpdated();
+					},
+					[=] { local().readFeaturedSets(); },
+				}).dispatch();
+		};
+		local().preloadStickerSets([=] {
+			style::ShortAnimationPlaying(
+			) | rpl::filter(!rpl::mappers::_1) | rpl::take(1) | rpl::on_next(
+				load,
+				_lifetime);
+		});
+	});
 
 	Spellchecker::Start(this);
 
@@ -320,6 +330,15 @@ Session::Session(
 	appConfig().value(
 	) | rpl::on_next([=] {
 		appConfigRefreshed();
+	}, _lifetime);
+
+	updates().simRestrictionChanges(
+	) | rpl::filter(
+		rpl::mappers::_1
+	) | rpl::on_next([=] {
+		attachWebView().closeAll();
+		Wallet::CloseWallet(this);
+		Core::App().notifications().clearFromSession(this);
 	}, _lifetime);
 
 	InitializeBlockedPeers(this);

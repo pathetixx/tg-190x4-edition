@@ -50,6 +50,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_quick_action.h"
 #include "dialogs/dialogs_search_from_controllers.h"
 #include "dialogs/dialogs_top_bar_suggestion.h"
+#include "history/view/controls/history_view_compose_search.h"
 #include "history/view/history_view_contact_status.h"
 #include "history/view/history_view_group_call_bar.h"
 #include "history/view/history_view_requests_bar.h"
@@ -77,6 +78,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/download_bar.h"
 #include "ui/controls/jump_down_button.h"
 #include "ui/controls/swipe_handler.h"
+#include "ui/controls/undo_shortcut.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/buttons.h"
@@ -89,6 +91,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "ui/painter.h"
+#include "ui/qt_object_factory.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
@@ -108,6 +111,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_window.h"
 
 #include <QtCore/QMimeData>
+#include <QtGui/QShortcut>
 #include <QtGui/QTextBlock>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
@@ -342,6 +346,15 @@ Widget::Widget(
 			_childListPeerId.value(),
 			_childListShown.value(),
 			makeChildListShown)));
+	_inner->setupSelection(
+		this,
+		_searchControls,
+		[=] {
+			if (_inner->selecting()) {
+				setInnerFocus(true);
+			}
+			updateForceDisplayWide();
+		});
 	controller->activeChatsFilter(
 	) | rpl::on_next([=](FilterId id) {
 		switchToChatsFilter(id);
@@ -401,6 +414,19 @@ Widget::Widget(
 		}
 	}) | rpl::on_next([=](const Data::HistoryUpdate &update) {
 		jumpToTop(true);
+	}, lifetime());
+
+	session().data().itemRemoved(
+	) | rpl::filter([=](not_null<const HistoryItem*> item) {
+		return item->isRegular();
+	}) | rpl::on_next([=](not_null<const HistoryItem*> item) {
+		const auto inPeer = searchInPeer();
+		if (!inPeer || (item->history()->peer == inPeer)) {
+			_searchProcess.cache.clear();
+			_searchProcess.queries.clear();
+		}
+		_postsProcess.cache.clear();
+		_postsProcess.queries.clear();
 	}, lifetime());
 
 	_inner->scrollByDeltaRequests(
@@ -522,6 +548,7 @@ Widget::Widget(
 		Ui::PostponeCall(this, [=] { listScrollUpdated(); });
 	}, lifetime());
 
+	Ui::RegisterUndoField(_search->rawTextEdit(), this);
 	setAttribute(Qt::WA_InputMethodEnabled);
 	controller->widget()->imeCompositionStarts(
 	) | rpl::filter([=] {
@@ -559,15 +586,26 @@ Widget::Widget(
 		[=] { searchCursorMoved(); },
 		Qt::QueuedConnection); // So getLastText() works already.
 
-	if (!Core::UpdaterDisabled()) {
-		Core::UpdateChecker checker;
-		rpl::merge(
-			rpl::single(rpl::empty),
-			checker.isLatest(),
-			checker.failed(),
-			checker.ready()
-		) | rpl::on_next([=] {
-			checkUpdateStatus();
+	if (_layout != Layout::Child && !Core::UpdaterDisabled()) {
+		using Checker = Core::UpdateChecker;
+		using Phase = Checker::Phase;
+		Checker().statusValue(
+		) | rpl::map([](const Checker::Status &status) {
+			auto percent = std::optional<int>();
+			if (status.origin == Checker::Origin::Manual) {
+				if (status.phase == Phase::Loading) {
+					const auto &p = status.progress;
+					percent = (p.size > 0)
+						? std::clamp(int(p.already * 100 / p.size), 0, 100)
+						: 0;
+				} else if (status.phase == Phase::Unpacking) {
+					percent = 100;
+				}
+			}
+			return std::make_tuple(status.phase == Phase::Ready, percent);
+		}) | rpl::distinct_until_changed(
+		) | rpl::on_next([=](bool ready, std::optional<int> percent) {
+			checkUpdateStatus(ready, percent);
 		}, lifetime());
 	}
 
@@ -794,7 +832,7 @@ void Widget::setupSwipeBack() {
 		_swipeBackIconMirrored = false;
 		_swipeBackMirrored = false;
 		_swipeSearchTabs = false;
-		if (_childListShown.current()) {
+		if (_childListShown.current() || _inner->selecting()) {
 			return Ui::Controls::SwipeHandlerFinishData();
 		}
 		const auto isRightToLeft = data.direction == Qt::RightToLeft;
@@ -986,7 +1024,8 @@ void Widget::chosenRow(const ChosenRow &row) {
 		if (row.newWindow) {
 			controller()->showInNewWindow(
 				Window::SeparateId(topic),
-				row.message.fullId.msg);
+				row.message.fullId.msg,
+				params.highlight);
 		} else {
 			session().data().saveViewAsMessages(topic->forum(), false);
 			controller()->showThread(topic, row.message.fullId.msg, params);
@@ -1012,11 +1051,14 @@ void Widget::chosenRow(const ChosenRow &row) {
 				history));
 		} else if (const auto info
 				= history->peer->asChannel()->communityInfo()) {
-			if (controller()->openedCommunity().current() == info) {
-				controller()->closeCommunity();
-			} else {
+			if (controller()->openedCommunity().current() != info) {
 				controller()->openCommunity(info);
 				hideChildList();
+			} else if (controller()->windowId().type
+				!= Window::SeparateType::Community) {
+				controller()->closeCommunity();
+			} else {
+				_subsectionTopBar->toggleSearch(false, anim::type::instant);
 			}
 		}
 		return;
@@ -1077,7 +1119,7 @@ void Widget::chosenRow(const ChosenRow &row) {
 			Window::SectionShow::Way::ClearStack);
 		params.highlight = Window::SearchHighlightId(_searchState.query);
 		if (row.newWindow) {
-			controller()->showInNewWindow(peer, showAtMsgId);
+			controller()->showInNewWindow(peer, showAtMsgId, params.highlight);
 			closeSuggestions();
 		} else {
 			controller()->showThread(history, showAtMsgId, params);
@@ -1578,11 +1620,20 @@ void Widget::startScrollUpButtonAnimation(bool shown) {
 		smallColumn ? 0 : st::historyToDownDuration);
 }
 
+void Widget::setUndoToastHeight(int height) {
+	if (_undoToastHeight != height) {
+		_undoToastHeight = height;
+		updateScrollUpPosition();
+	}
+}
+
 void Widget::updateScrollUpPosition() {
 	// _scrollToTop is a child widget of _scroll, not me.
 	auto top = anim::interpolate(
 		0,
-		_scrollToTop->height() + st::connectingMargin.top(),
+		_scrollToTop->height()
+			+ st::connectingMargin.top()
+			+ _undoToastHeight,
 		_scrollToTopShown.value(_scrollToTopIsShown ? 1. : 0.));
 	_scrollToTop->moveToRight(
 		st::historyToDownPosition.x(),
@@ -1864,6 +1915,30 @@ void Widget::trackScroll(not_null<Ui::RpWidget*> widget) {
 }
 
 void Widget::setupShortcuts() {
+	HistoryView::SetupSearchResultMenuShortcut(
+		_search.data(),
+		controller(),
+		_search->focusedChanges(),
+		_search->changes());
+
+	const auto install = [=](not_null<QWidget*> target) {
+		const auto shortcut = Ui::CreateChild<QShortcut>(target);
+		shortcut->setKey(QKeySequence(Qt::SHIFT | Qt::Key_Space));
+		shortcut->setContext(Qt::WidgetShortcut);
+		shortcut->setAutoRepeat(false);
+		QObject::connect(
+			shortcut,
+			&QShortcut::activated,
+			this,
+			[=] { _inner->toggleChatByKey(Qt::ShiftModifier); });
+		return shortcut;
+	};
+	install(this);
+	const auto searchShortcut = install(_search->rawTextEdit());
+	_search->changes() | rpl::on_next([=] {
+		searchShortcut->setEnabled(_search->getLastText().isEmpty());
+	}, _search->lifetime());
+
 	Shortcuts::Requests(
 	) | rpl::filter([=] {
 		return isActiveWindow()
@@ -1874,7 +1949,16 @@ void Widget::setupShortcuts() {
 	}) | rpl::on_next([=](not_null<Shortcuts::Request*> request) {
 		using Command = Shortcuts::Command;
 
-		if (!controller()->activeChatCurrent()) {
+		const auto active = controller()->activeChatCurrent();
+		if (!active || _inner->selecting()) {
+			request->check(Command::ShowChatMenu, 1)
+			&& request->handle([=] {
+				Window::ActivateWindow(controller());
+				_inner->showPeerMenu();
+				return true;
+			});
+		}
+		if (!active) {
 			request->check(Command::Search) && request->handle([=] {
 				if (const auto forum = _openedForum) {
 					const auto history = forum->history();
@@ -1897,13 +1981,6 @@ void Widget::setupShortcuts() {
 					return true;
 				}
 				return false;
-			});
-			request->check(Command::ShowChatMenu, 1) && request->handle([=] {
-				if (_inner) {
-					Window::ActivateWindow(controller());
-					_inner->showPeerMenu();
-				}
-				return true;
 			});
 			request->check(Command::ShowChatPreview, 1)
 			&& request->handle([=] {
@@ -2014,14 +2091,16 @@ void Widget::updateTopBarActionsPosition() {
 			stories.geometry.x(),
 			searchRight,
 			stories.expanded);
-	const auto lockLeft = lockRight - _lockUnlock->width();
+	const auto lockLeft = lockRight
+		- st::dialogsLockRight
+		- _lockUnlock->width();
 	_lockUnlock->move(lockLeft, st::dialogsFilterPadding.y());
 
 	const auto storyRight = session().domain().local().hasLocalPasscode()
 		? lockLeft
-		: searchRight;
+		: searchRight - st::dialogsAddStoryRight;
 	_addStory->move(
-		storyRight - st::dialogsAddStoryRight - _addStory->width(),
+		storyRight - _addStory->width(),
 		_search->y() + (_search->height() - _addStory->height()) / 2);
 }
 
@@ -2030,6 +2109,9 @@ void Widget::updateHasFocus(not_null<QWidget*> focused) {
 		|| (focused == _search->rawTextEdit());
 	if (_searchHasFocus != has) {
 		_searchHasFocus = has;
+		if (has) {
+			_inner->clearChatSelection();
+		}
 		if (_postponeProcessSearchFocusChange) {
 			return;
 		} else if (has) {
@@ -2683,40 +2765,49 @@ QPixmap Widget::grabForFolderSlideAnimation() {
 	return result;
 }
 
-void Widget::checkUpdateStatus() {
-	Expects(!Core::UpdaterDisabled());
-
-	if (_layout == Layout::Child) {
+void Widget::checkUpdateStatus(bool ready, std::optional<int> percent) {
+	if (!ready && !percent) {
+		if (_updateTelegram) {
+			_updateTelegram.destroy();
+			updateControlsGeometry();
+		}
 		return;
 	}
-
-	using Checker = Core::UpdateChecker;
-	if (Checker().state() == Checker::State::Ready) {
-		if (_updateTelegram) {
-			return;
-		}
+	const auto text = ready
+		? tr::ayu_UpdateAyuGram(tr::now)
+		: !*percent
+		? tr::lng_sr_message_downloading(tr::now)
+		: tr::lng_settings_downloading_update(
+			tr::now,
+			lt_progress,
+			QString::number(*percent) + '%');
+	const auto create = !_updateTelegram;
+	if (create) {
 		_updateTelegram.create(
 			this,
-			tr::ayu_UpdateAyuGram(tr::now),
+			text,
 			st::dialogsUpdateButton,
 			st::dialogsInstallUpdate,
 			st::dialogsInstallUpdateOver,
 			true);
-		_updateTelegram->show();
 		_updateTelegram->setClickedCallback([] {
-			Core::checkReadyUpdate();
-			Core::Restart();
+			using Checker = Core::UpdateChecker;
+			if (Checker().state() == Checker::State::Ready) {
+				Core::checkReadyUpdate();
+				Core::Restart();
+			}
 		});
+	} else {
+		_updateTelegram->setText(text);
+	}
+	_updateTelegram->setUpdateProgress(percent);
+	if (create) {
+		_updateTelegram->show();
 		if (_connecting) {
 			_connecting->raise();
 		}
-	} else {
-		if (!_updateTelegram) {
-			return;
-		}
-		_updateTelegram.destroy();
+		updateControlsGeometry();
 	}
-	updateControlsGeometry();
 }
 
 void Widget::setInnerFocus(bool unfocusSearch) {
@@ -2918,7 +3009,7 @@ void Widget::updateStoriesVisibility(anim::type animated) {
 	}
 
 	const auto widthAnimation = !_widthAnimationCache.isNull();
-	const auto hiddenAnimated = searchHidesTopBarContent()
+	const auto hiddenAnimated = searchOpened()
 		|| (_openedFolder
 			&& _subsectionTopBar
 			&& _subsectionTopBar->searchMode());
@@ -3087,6 +3178,10 @@ void Widget::escape() {
 }
 
 void Widget::escape(CancelSearchOptions options) {
+	if (_inner->selecting()) {
+		_inner->clearChatSelection();
+		return;
+	}
 	if (!cancelSearch(options)) {
 		if (const auto forum = controller()->shownForum().current()) {
 			const auto id = controller()->windowId();
@@ -3207,6 +3302,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 	};
 	if (trimmed.isEmpty() && !fromPeer && inTags.empty()) {
 		cancelSearchRequest();
+		_searchQuery = QString();
 
 		// Otherwise inside first searchApplyEmpty we call searchMode(),
 		// which tries to load migrated search results for empty query.
@@ -3249,11 +3345,14 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 			process->nextRate = 0;
 			process->full = false;
 			_migratedProcess.full = false;
+			_migratedProcess.lastId = 0;
+			const auto cached = i->second;
 			cancelSearchRequest();
-			searchReceived(fromStartType, i->second, process, true);
+			searchReceived(fromStartType, cached, process, true);
 			result = true;
 		}
-	} else if (_searchQuery != query
+	} else if (_inner->searchResultsDropped()
+		|| _searchQuery != query
 		|| _searchQueryFrom != fromPeer
 		|| _searchQueryTags != inTags
 		|| _searchQueryTab != tab
@@ -3271,6 +3370,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 		process->nextRate = 0;
 		process->full = false;
 		_migratedProcess.full = false;
+		_migratedProcess.lastId = 0;
 		cancelSearchRequest();
 		if (inPeer) {
 			const auto topic = searchInTopic();
@@ -3368,7 +3468,8 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 
 	const auto isGlobalSearch = !inPeer;
 	const auto idQuery = ParseIdSearchQuery(query);
-	const auto shouldIdSearch = isGlobalSearch && (idQuery.type != IdSearchType::None);
+	const auto shouldIdSearch = isGlobalSearch
+		&& (idQuery.type != IdSearchType::None);
 
 	if (!isGlobalSearch || _idSearchQuery != query) {
 		if (!_idSearchResults.empty() || !_idSearchQuery.isEmpty()) {
@@ -3386,32 +3487,24 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 
 		_idSearchQuery = currentQuery;
 
-		if (searchType == IdSearchType::UserOnly || searchType == IdSearchType::Both) {
-			searchUserById(id, &session(), [=](const QString &, PeerData *peer) {
-				crl::on_main(weak, [=] {
-					if (_idSearchQuery != currentQuery) {
-						return;
-					}
-					if (peer && !ranges::contains(_idSearchResults, not_null{ peer })) {
-						_idSearchResults.push_back(peer);
-						_inner->idSearchReceived(_idSearchResults);
-					}
-				});
+		const auto received = [=](const QString &, PeerData *peer) {
+			crl::on_main(weak, [=] {
+				if (_idSearchQuery != currentQuery
+					|| !peer
+					|| ranges::contains(_idSearchResults, not_null{ peer })) {
+					return;
+				}
+				_idSearchResults.push_back(peer);
+				_inner->idSearchReceived(_idSearchResults);
 			});
+		};
+		if (searchType == IdSearchType::UserOnly
+			|| searchType == IdSearchType::Both) {
+			searchUserById(id, &session(), received);
 		}
-
-		if (searchType == IdSearchType::ChatOnly || searchType == IdSearchType::Both) {
-			searchChatById(id, &session(), [=](const QString &, PeerData *peer) {
-				crl::on_main(weak, [=] {
-					if (_idSearchQuery != currentQuery) {
-						return;
-					}
-					if (peer && !ranges::contains(_idSearchResults, not_null{ peer })) {
-						_idSearchResults.push_back(peer);
-						_inner->idSearchReceived(_idSearchResults);
-					}
-				});
-			});
+		if (searchType == IdSearchType::ChatOnly
+			|| searchType == IdSearchType::Both) {
+			searchChatById(id, &session(), received);
 		}
 	}
 
@@ -3600,6 +3693,7 @@ void Widget::searchMore() {
 					searchReceived(type, result, process);
 					if (weak && _historiesRequest == historiesRequest) {
 						_historiesRequest = 0;
+						listScrollUpdated();
 					}
 					finish();
 				}).fail([=](const MTP::Error &error) {
@@ -3658,6 +3752,7 @@ void Widget::searchMore() {
 				searchReceived(type, result, &_migratedProcess);
 				if (weak && _historiesRequest == historiesRequest) {
 					_historiesRequest = 0;
+					listScrollUpdated();
 				}
 				finish();
 			}).fail([=](const MTP::Error &error) {
@@ -3911,8 +4006,7 @@ void Widget::dragEnterEvent(QDragEnterEvent *e) {
 
 	const auto data = e->mimeData();
 	_dragInScroll = false;
-	_dragForward = !controller()->adaptive().isOneColumn()
-		&& data->hasFormat(u"application/x-td-forward"_q);
+	_dragForward = data->hasFormat(u"application/x-td-forward"_q);
 	if (_dragForward) {
 		e->setDropAction(Qt::CopyAction);
 		e->accept();
@@ -4024,7 +4118,8 @@ void Widget::dragLeaveEvent(QDragLeaveEvent *e) {
 }
 
 void Widget::updateDragInScroll(bool inScroll) {
-	if (_dragInScroll != inScroll) {
+	if (!controller()->adaptive().isOneColumn()
+		&& _dragInScroll != inScroll) {
 		_dragInScroll = inScroll;
 		if (_dragInScroll) {
 			controller()->content()->showDragForwardInfo();
@@ -4167,6 +4262,7 @@ void Widget::updateForceDisplayWide() {
 		return;
 	}
 	controller()->setChatsForceDisplayWide(_searchHasFocus
+		|| _inner->selecting()
 		|| (_subsectionTopBar && _subsectionTopBar->searchHasFocus())
 		|| _searchSuggestionsLocked
 		|| !_searchState.query.isEmpty()
@@ -4267,7 +4363,7 @@ void Widget::closeChildList(anim::type animated) {
 	const auto shown = _childListShown.current();
 	auto oldContentCache = QPixmap();
 	auto animation = (Window::SlideAnimation*)nullptr;
-	if (animated == anim::type::normal) {
+	if (animated == anim::type::normal && shown > 0.) {
 		oldContentCache = Ui::GrabWidget(_childList.get());
 		_hideChildListCanvas = std::make_unique<Ui::RpWidget>(this);
 		_hideChildListCanvas->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -4285,14 +4381,14 @@ void Widget::closeChildList(anim::type animated) {
 		setFocus();
 	}
 	_childList = nullptr;
-	_childListShown = 0.;
+	_childListShown.force_assign(0.);
 	// A destroyed child can't reset the search scope it published.
 	controller()->setSearchInChat(_searchState.inChat);
 	if (hasFocus()) {
 		setInnerFocus();
 		_search->finishAnimating();
 	}
-	if (animated == anim::type::normal) {
+	if (animation) {
 		_hideChildListCanvas->hide();
 		auto newContentCache = Ui::GrabWidget(this, geometry);
 		_hideChildListCanvas->show();
@@ -4660,11 +4756,12 @@ void Widget::completeHashtag(QString tag) {
 		if (t.size() <= start) {
 			break;
 		} else if (t.at(start) == '#') {
-			if (cur == start + 1
-				|| base::StringViewMid(t, start + 1, cur - start - 1)
-					== base::StringViewMid(tag, 0, cur - start - 1)) {
+			if (tag.startsWith(
+					base::StringViewMid(t, start + 1, cur - start - 1),
+					Qt::CaseInsensitive)) {
 				while (cur < t.size() && cur - start - 1 < tag.size()) {
-					if (t.at(cur) != tag.at(cur - start - 1)) {
+					if (t.at(cur).toCaseFolded()
+						!= tag.at(cur - start - 1).toCaseFolded()) {
 						break;
 					}
 					++cur;
@@ -4710,11 +4807,15 @@ bool Widget::showingSuggestionsDuringWidthAnimation() const {
 		&& _hidingSuggestions.empty();
 }
 
-bool Widget::searchHidesTopBarContent() const {
+bool Widget::searchOpened() const {
 	return _searchHasFocus
 		|| _searchSuggestionsLocked
 		|| !_searchState.query.isEmpty()
-		|| _searchState.inChat;
+		|| _searchState.inChat
+		|| (_childList && _childList->searchOpened())
+		|| (_openedForum
+			&& _subsectionTopBar
+			&& _subsectionTopBar->searchHasFocus());
 }
 
 void Widget::updateTopBarActionsVisibility(anim::type animated) {
@@ -4724,7 +4825,7 @@ void Widget::updateTopBarActionsVisibility(anim::type animated) {
 	const auto hiddenInstant = _openedForum
 		|| showingSuggestionsDuringWidthAnimation()
 		|| _childList;
-	const auto hiddenAnimated = searchHidesTopBarContent();
+	const auto hiddenAnimated = searchOpened();
 	const auto hasStories = _stories && !_stories->empty();
 	const auto lockHiddenInstant = hiddenInstant
 		|| !session().domain().local().hasLocalPasscode()
@@ -4996,6 +5097,11 @@ void Widget::updateControlsGeometry() {
 			scrollTop + tabsSkip,
 			scrollWidth,
 			scrollHeight);
+		if (scrollHeight > wasScrollHeight
+			&& _scroll->scrollTop() > _scroll->scrollTopMax()
+			&& !_scroll->position().overscroll) {
+			_scroll->scrollToY(_scroll->scrollTopMax());
+		}
 		if (_chatsFilterSlideCanvas) {
 			_chatsFilterSlideCanvas->setGeometry(_scroll->rect());
 		}
@@ -5099,6 +5205,16 @@ void Widget::inputMethodEvent(QInputMethodEvent *e) {
 
 	if (!isGettingInput || _postponeProcessSearchFocusChange) {
 		Window::AbstractSectionWidget::inputMethodEvent(e);
+		return;
+	}
+
+	if (e->commitString() == u" "_q
+		&& e->preeditString().isEmpty()
+		&& cursor.block().layout()->preeditAreaText().isEmpty()
+		&& !e->replacementLength()
+		&& (base::IsShiftPressed() || _inner->selecting())
+		&& _inner->toggleChatByKey(QGuiApplication::keyboardModifiers())) {
+		e->accept();
 		return;
 	}
 

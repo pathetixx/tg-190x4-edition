@@ -22,10 +22,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_info.h"
 
+#include <QtGui/QPainter>
+
 // AyuGram includes
 #include "styles/style_ayu_icons.h"
 
-#include <QtGui/QPainter>
 
 namespace Info::Profile {
 namespace {
@@ -219,18 +220,23 @@ void Badge::setContent(Content content) {
 	} break;
 	case BadgeType::Extera:
 	case BadgeType::ExteraSupporter: {
-		const auto icon = (_content.badge == BadgeType::Extera
-							   ? &st::infoExteraOfficialBadge
-							   : &st::infoExteraSupporterBadge);
+		const auto icon = (_content.badge == BadgeType::Extera)
+			? &st::infoExteraOfficialBadge
+			: &st::infoExteraSupporterBadge;
 		const auto skip = st::infoVerifiedCheckPosition.x();
 		_view->resize(
 			icon->width() + skip,
 			icon->height());
 		_view->paintRequest(
-		) | rpl::on_next([=, check = _view.data()]{
-			QPainter p(check);
+		) | rpl::on_next([=, check = _view.data()] {
+			auto p = QPainter(check);
 			if (_overrideSt) {
-				icon->paint(p, skip, 0, check->width(), _overrideSt->premiumFg->c);
+				icon->paint(
+					p,
+					skip,
+					0,
+					check->width(),
+					_overrideSt->premiumFg->c);
 			} else {
 				icon->paint(p, skip, 0, check->width());
 			}

@@ -12,7 +12,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/premium_preview_box.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "data/data_peer.h"
-#include "data/data_peer_values.h"
 #include "data/data_session.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
@@ -29,8 +28,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_compose_ai_box.h"
 
+// AyuGram includes
+#include "data/data_user.h"
+
+
 namespace HistoryView::Controls {
 namespace {
+
+// AyuGram: local premium doesn't work for server-side styles.
+[[nodiscard]] bool HasRealPremium(not_null<Main::Session*> session) {
+	return session->user()->flags() & UserDataFlag::Premium;
+}
 
 [[nodiscard]] bool IsCloudTone(const Data::AiComposeStyleTone &tone) {
 	return tone.id || !tone.slug.isEmpty();
@@ -210,7 +218,7 @@ ChatStyleRow::ChatStyleRow(
 	const auto peer = _chatStyle->peer();
 	rpl::merge(
 		_styles->value(peer) | rpl::to_empty,
-		Data::AmPremiumValue(&peer->session()) | rpl::to_empty,
+		peer->session().user()->flagsValue() | rpl::to_empty,
 		_chatStyle->choiceValue() | rpl::to_empty,
 		_chatStyle->tonesResolved(),
 		peer->session().data().aiComposeTones().updated(),
@@ -236,7 +244,7 @@ rpl::producer<QString> ChatStyleRow::subtitleValue() const {
 
 void ChatStyleRow::toggle() {
 	const auto session = &_chatStyle->peer()->session();
-	if (!session->premium()) {
+	if (!HasRealPremium(session)) {
 		const auto resolve = ChatHelpers::ResolveWindowDefault();
 		if (const auto controller = resolve(session)) {
 			ShowPremiumPreviewBox(controller, PremiumFeature::AiCompose);
@@ -286,7 +294,8 @@ void ChatStyleRow::refresh() {
 	const auto shown = _pending
 		? _pendingStyle
 		: _styles->lookup(peer);
-	const auto toggled = peer->session().premium() && shown.has_value();
+	const auto toggled = HasRealPremium(&peer->session())
+		&& shown.has_value();
 	_toggled = toggled;
 	const auto named = toggled ? shown : _chatStyle->choice();
 	const auto text = named

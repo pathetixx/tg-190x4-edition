@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/star_gift_box.h"
 
 #include "api/api_credits.h"
+#include "api/api_filter_updates.h"
 #include "api/api_global_privacy.h"
 #include "api/api_premium.h"
 #include "api/api_text_entities.h"
@@ -23,6 +24,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/send_credits_box.h"
 #include "boxes/star_gift_auction_box.h"
 #include "boxes/star_gift_cover_box.h"
+#include "boxes/star_gift_grid_skeleton.h"
+#include "boxes/star_gift_market_buttons.h"
 #include "boxes/star_gift_onchain_sale_box.h"
 #include "boxes/star_gift_preview_box.h"
 #include "boxes/star_gift_resale_box.h"
@@ -34,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/stickers_lottie.h"
 #include "chat_helpers/tabbed_panel.h"
 #include "chat_helpers/tabbed_selector.h"
+#include "core/application.h"
 #include "core/ui_integration.h"
 #include "data/components/gift_auctions.h"
 #include "data/components/promo_suggestions.h"
@@ -130,6 +134,7 @@ namespace {
 constexpr auto kPriceTabAll = 0;
 constexpr auto kPriceTabMy = -1;
 constexpr auto kPriceTabCollectibles = -2;
+constexpr auto kGiftsPerRow = 3;
 constexpr auto kSentToastDuration = 3 * crl::time(1000);
 constexpr auto kSwitchUpgradeCoverInterval = 3 * crl::time(1000);
 constexpr auto kUpgradeDoneToastDuration = 4 * crl::time(1000);
@@ -809,11 +814,13 @@ void PreviewWrap::paintEvent(QPaintEvent *e) {
 		}
 
 		using namespace Api;
-		const auto api = std::make_shared<PremiumGiftCodeOptions>(peer);
-		api->request() | rpl::on_error_done([=](QString error) {
+		const auto api = lifetime.make_state<
+			std::shared_ptr<PremiumGiftCodeOptions>
+		>(std::make_shared<PremiumGiftCodeOptions>(peer));
+		(*api)->request() | rpl::on_error_done([=](QString error) {
 			consumer.put_next({});
 		}, [=] {
-			const auto &options = api->optionsForPeer();
+			const auto &options = (*api)->optionsForPeer();
 			auto list = std::vector<GiftTypePremium>();
 			list.reserve(options.size());
 			auto minMonthsGift = GiftTypePremium();
@@ -861,7 +868,7 @@ void PreviewWrap::paintEvent(QPaintEvent *e) {
 			if (map.last.list != list || list.empty()) {
 				map.last = PremiumGiftsDescriptor{
 					std::move(list),
-					api,
+					*api,
 				};
 				consumer.put_next_copy(map.last);
 			}
@@ -1227,9 +1234,11 @@ void SendStarsFormRequest(
 		MTPInputInvoice invoice,
 		Fn<void(Payments::CheckoutResult, const MTPUpdates *)> done) {
 	using BalanceResult = Settings::SmallBalanceResult;
-	const auto session = &show->session();
-	if (result == BalanceResult::Success
+	if (result == BalanceResult::Cancelled || !show->valid()) {
+		done(Payments::CheckoutResult::Cancelled, nullptr);
+	} else if (result == BalanceResult::Success
 		|| result == BalanceResult::Already) {
+		const auto session = &show->session();
 		session->api().request(MTPpayments_SendStarsForm(
 			MTP_long(formId),
 			invoice
@@ -1248,8 +1257,6 @@ void SendStarsFormRequest(
 			}
 			done(Payments::CheckoutResult::Failed, nullptr);
 		}).send();
-	} else if (result == BalanceResult::Cancelled) {
-		done(Payments::CheckoutResult::Cancelled, nullptr);
 	} else {
 		done(Payments::CheckoutResult::Failed, nullptr);
 	}
@@ -2416,13 +2423,21 @@ std::vector<not_null<UserData*>> CollectGiftFrequentUsers(
 }
 
 void ChooseStarGiftRecipient(
-		not_null<Window::SessionController*> window) {
+		not_null<Window::SessionController*> window,
+		Fn<void(not_null<PeerData*>)> chosen) {
 	const auto session = &window->session();
-	session->promoSuggestions().requestContactBirthdays([=] {
+	const auto open = [=] {
+		if (Core::App().passcodeLocked()) {
+			return;
+		}
+		using Activate = Fn<void(not_null<PeerData*>)>;
+		const auto activate = std::make_shared<Activate>();
 		auto controller = std::make_unique<Controller>(
 			session,
 			[=](not_null<PeerData*> peer, PickType type) {
-				if (type == PickType::Activate) {
+				if (type == PickType::Activate && chosen) {
+					(*activate)(peer);
+				} else if (type == PickType::Activate) {
 					ShowStarGiftBox(window, peer);
 				} else if (type == PickType::SendMessage) {
 					using Way = Window::SectionShow::Way;
@@ -2433,17 +2448,28 @@ void ChooseStarGiftRecipient(
 			});
 		const auto controllerRaw = controller.get();
 		auto initBox = [=](not_null<PeerListBox*> box) {
-			box->setTitle(tr::lng_gift_premium_or_stars());
+			box->setTitle(chosen
+				? tr::lng_gift_market_choose_recipient()
+				: tr::lng_gift_premium_or_stars());
 			box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
 
 			box->noSearchSubmits() | rpl::on_next([=] {
 				controllerRaw->noSearchSubmit();
 			}, box->lifetime());
+
+			if (chosen) {
+				*activate = SetupGiftMarketPicker(
+					window->uiShow(),
+					box,
+					chosen);
+			}
 		};
 		window->show(
 			Box<PeerListBox>(std::move(controller), std::move(initBox)),
 			LayerOption::KeepOther);
-	});
+	};
+	session->promoSuggestions().requestContactBirthdays(
+		crl::guard(window, open));
 }
 
 bool CanSendStarGiftTo(not_null<PeerData*> peer) {
@@ -2513,6 +2539,9 @@ void ShowStarGiftBox(
 		}
 		auto was = std::move(entry);
 		entry = Session();
+		if (Core::App().passcodeLocked()) {
+			return;
+		}
 		if (const auto strong = weak.get()) {
 			if (const auto user = peer->asUser(); user && !user->isSelf()) {
 				using Type = Api::DisallowedGiftType;
@@ -3028,6 +3057,7 @@ void UpdateGiftSellPrice(
 			.slug = unique->slug,
 			.action = Data::GiftUpdate::Action::ResaleChange,
 			.listingChanged = (wasOnResale != bool(price)),
+			.offSale = !price,
 		});
 	}).fail([=](const MTP::Error &error) {
 		const auto earlyPrefix = u"STARGIFT_RESELL_TOO_EARLY_"_q;
@@ -4502,7 +4532,8 @@ void RequestOurForm(
 	const auto fail = [=](Payments::CheckoutResult failure) {
 		done(0, {}, failure);
 	};
-	show->session().api().request(MTPpayments_GetPaymentForm(
+	const auto session = &show->session();
+	session->api().request(MTPpayments_GetPaymentForm(
 		MTP_flags(0),
 		invoice,
 		MTPDataJSON() // theme_params
@@ -4530,10 +4561,10 @@ void RequestOurForm(
 				fail(Payments::CheckoutResult::Failed);
 			}
 		}, [&](const MTPDpayments_paymentFormStars &data) {
-			show->session().data().processUsers(data.vusers());
+			session->data().processUsers(data.vusers());
 			const auto currency = qs(data.vinvoice().data().vcurrency());
 			const auto &prices = data.vinvoice().data().vprices().v;
-			if (!prices.empty()) {
+			if (show->valid() && !prices.empty()) {
 				const auto price = prices.front().data().vamount().v;
 				const auto amount = (currency == Ui::kCreditsCurrency)
 					? CreditsAmount(price)
@@ -4688,24 +4719,15 @@ void DefaultGiftHandler(
 	const auto unique = star ? star->info.unique : nullptr;
 	const auto premiumNeeded = star && star->info.requirePremium;
 	if (unique && star->resale) {
-		window->show(Box(
-			Settings::GlobalStarGiftBox,
-			window->uiShow(),
-			star->info,
-			Settings::StarGiftResaleInfo{
-				.recipientId = peer->id,
-				.forceTon = star->forceTon,
-			},
-			Settings::CreditsEntryBoxStyleOverrides(),
-			nullptr));
+		ShowResaleListingBox(window, *star, peer);
 	} else if (unique && star->mine && !peer->isSelf()) {
 		if (ShowTransferGiftLater(window->uiShow(), unique)) {
 			return;
 		}
-		const auto done = [=] {
+		const auto done = crl::guard(window, [=] {
 			window->session().credits().load(true);
 			window->showPeerHistory(peer);
-		};
+		});
 		if (state->transferRequested == unique) {
 			return;
 		}
@@ -4826,14 +4848,17 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 		std::vector<bool> validated;
 		std::vector<GiftDescriptor> list;
 		std::vector<std::unique_ptr<GiftButton>> buttons;
+		std::unique_ptr<GiftsGridSkeleton> skeleton;
 		rpl::variable<VisibleRange> visibleRange;
-		bool sending = false;
 		int perRow = 1;
+		int placeholders = 0;
 	};
 	const auto buttonMode = (mode == GiftsListMode::Craft)
 		? GiftButtonMode::Craft
 		: (mode == GiftsListMode::CraftResale)
 		? GiftButtonMode::CraftResale
+		: (mode == GiftsListMode::Minimal)
+		? GiftButtonMode::Minimal
 		: GiftButtonMode::Full;
 	const auto state = raw->lifetime().make_state<State>(State{
 		.delegate = Delegate(session, buttonMode),
@@ -4864,9 +4889,8 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 	const auto loadMore = args.loadMore;
 	const auto alreadySelected = args.selected;
 	const auto rebuild = [=] {
-		const auto width = st::boxWideWidth;
 		const auto padding = st::giftBoxPadding;
-		const auto available = width - padding.left() - padding.right();
+		const auto available = raw->width() - padding.left() - padding.right();
 		const auto range = state->visibleRange.current();
 		const auto count = int(state->list.size());
 
@@ -4880,8 +4904,12 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 		auto x = padding.left();
 		auto y = padding.top();
 		const auto perRow = state->perRow;
-		const auto singlew = single.width() + st::giftBoxGiftSkip.x();
-		const auto singleh = single.height() + st::giftBoxGiftSkip.y();
+		const auto skip = st::giftBoxGiftSkip;
+		const auto size = QSize(
+			(available - (perRow - 1) * skip.x()) / perRow,
+			single.height());
+		const auto singlew = size.width() + skip.x();
+		const auto singleh = size.height() + skip.y();
 		const auto rangeFrom = range.top - y;
 		const auto rowFrom = std::max(rangeFrom, 0) / singleh;
 		const auto rangeTill = range.bottom - y + st::giftBoxGiftSkip.y();
@@ -4916,6 +4944,7 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 				button = std::make_unique<GiftButton>(raw, &state->delegate);
 			}
 			const auto raw = button.get();
+			raw->setGeometry(QRect(QPoint(x, y), size), extend);
 			if (validated[index]) {
 				return;
 			}
@@ -4937,20 +4966,25 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 			raw->setClickedCallback([=] {
 				handler(descriptor);
 			});
-			raw->setGeometry(QRect(QPoint(x, y), single), extend);
 		};
+		const auto shown = std::max(count, state->placeholders);
+		auto skeletonRects = std::vector<QRect>();
 		y += rowFrom * singleh;
 		for (auto row = rowFrom; row != rowTill; ++row) {
 			for (auto col = 0; col != perRow; ++col) {
 				const auto index = row * perRow + col;
-				if (index >= count) {
+				if (index >= shown) {
 					break;
 				}
 				const auto last = !((col + 1) % perRow);
 				if (last) {
-					x = padding.left() + available - single.width();
+					x = padding.left() + available - size.width();
 				}
-				ensureButton(index);
+				if (state->skeleton) {
+					skeletonRects.push_back(QRect(QPoint(x, y), size));
+				} else {
+					ensureButton(index);
+				}
 				if (last) {
 					x = padding.left();
 					y += singleh;
@@ -4958,6 +4992,9 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 					x += singlew;
 				}
 			}
+		}
+		if (state->skeleton) {
+			state->skeleton->setRects(std::move(skeletonRects));
 		}
 		const auto till = std::min(int(buttons.size()), rowTill * perRow);
 		for (auto i = count; i < till; ++i) {
@@ -4971,18 +5008,43 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 			loadMore();
 		}
 	};
+	const auto relayout = [=] {
+		const auto padding = st::giftBoxPadding;
+		const auto available = raw->width() - padding.left() - padding.right();
+		const auto skip = st::giftBoxGiftSkip;
+		const auto perRow = std::clamp(
+			(available + skip.x()) / (single.width() + skip.x()),
+			1,
+			kGiftsPerRow);
+		if (state->perRow != perRow) {
+			state->perRow = perRow;
+			state->validated.clear();
+			for (const auto &button : state->buttons) {
+				if (button) {
+					button->hide();
+				}
+			}
+		}
+		const auto shown = std::max(
+			int(state->list.size()),
+			state->placeholders);
+		const auto rows = (shown + perRow - 1) / perRow;
+		const auto height = padding.top() + padding.bottom()
+			+ rows * (single.height() + skip.y()) - skip.y();
+		raw->resize(raw->width(), height);
+		rebuild();
+	};
 
 	state->visibleRange = raw->visibleRange();
 	state->visibleRange.value(
 	) | rpl::on_next(rebuild, raw->lifetime());
 
+	raw->widthValue(
+	) | rpl::skip(1) | rpl::on_next(relayout, raw->lifetime());
+
 	std::move(
 		args.gifts
 	) | rpl::on_next([=](const GiftsDescriptor &gifts) {
-		const auto width = st::boxWideWidth;
-		const auto padding = st::giftBoxPadding;
-		const auto available = width - padding.left() - padding.right();
-		state->perRow = available / single.width();
 		state->list = std::move(gifts.list);
 		state->handlerState.api = gifts.api;
 
@@ -5000,13 +5062,9 @@ object_ptr<RpWidget> MakeGiftsList(GiftsListArgs &&args) {
 			});
 		}
 
-		const auto rows = (count + state->perRow - 1) / state->perRow;
-		const auto height = padding.top()
-			+ (rows * single.height())
-			+ ((rows - 1) * st::giftBoxGiftSkip.y())
-			+ padding.bottom();
-		raw->resize(raw->width(), height);
-		rebuild();
+		state->placeholders = gifts.placeholders;
+		ToggleGiftsGridSkeleton(state->skeleton, raw, gifts.placeholders > 0);
+		relayout();
 	}, raw->lifetime());
 
 	return result;
@@ -5339,12 +5397,17 @@ void SendGiftBox(
 
 std::shared_ptr<Data::GiftUpgradeResult> FindUniqueGift(
 		not_null<Main::Session*> session,
-		const MTPUpdates &updates) {
+		const MTPUpdates &updates,
+		bool craftOnly) {
 	auto result = std::shared_ptr<Data::GiftUpgradeResult>();
 	const auto checkAction = [&](const MTPDmessageService &message) {
 		const auto &action = message.vaction();
 		action.match([&](const MTPDmessageActionStarGiftUnique &data) {
-			if (const auto gift = Api::FromTL(session, data.vgift())) {
+			if (craftOnly && !data.is_craft()) {
+				return;
+			}
+			const auto gift = Api::FromTL(session, data.vgift());
+			if (gift && gift->unique) {
 				const auto to = data.vpeer()
 					? peerFromMTP(*data.vpeer())
 					: PeerId();
@@ -5378,15 +5441,12 @@ std::shared_ptr<Data::GiftUpgradeResult> FindUniqueGift(
 			}
 		}, [](const auto &) {});
 	};
-	updates.match([&](const MTPDupdates &data) {
-		for (const auto &update : data.vupdates().v) {
-			update.match([&](const MTPDupdateNewMessage &data) {
-				data.vmessage().match([&](const MTPDmessageService &data) {
-					checkAction(data);
-				}, [](const auto &) {});
-			}, [](const auto &) {});
-		}
-	}, [](const auto &) {});
+	Api::PerformForUpdate<MTPDupdateNewMessage>(updates, [&](
+			const MTPDupdateNewMessage &data) {
+		data.vmessage().match([&](const MTPDmessageService &data) {
+			checkAction(data);
+		}, [](const auto &) {});
+	});
 	return result;
 }
 

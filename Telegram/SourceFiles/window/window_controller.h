@@ -43,7 +43,10 @@ class Columns;
 class Controller final : public base::has_weak_ptr {
 public:
 	Controller();
-	Controller(SeparateId id, MsgId showAtMsgId);
+	Controller(
+		SeparateId id,
+		MsgId showAtMsgId,
+		const MessageHighlightId &highlight);
 	~Controller();
 
 	Controller(const Controller &other) = delete;
@@ -170,11 +173,15 @@ private:
 	explicit Controller(CreateArgs &&args);
 
 	void setupIntro(Main::Account *accountBeforeIntro, QPixmap oldContentCache);
-	void setupMain(MsgId singlePeerShowAtMsgId, QPixmap oldContentCache);
+	void setupMain(
+		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight,
+		QPixmap oldContentCache);
 
 	void showAccount(
 		not_null<Main::Account*> account,
-		MsgId singlePeerShowAtMsgId);
+		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight);
 	void setupSideBar();
 	void sideBarChanged();
 
@@ -207,5 +214,8 @@ private:
 };
 
 [[nodiscard]] QString LogoutConfirmationText(Main::Account *account);
+
+[[nodiscard]] not_null<Controller*> EnsurePrimaryWindowFor(
+	not_null<Main::Account*> account);
 
 } // namespace Window

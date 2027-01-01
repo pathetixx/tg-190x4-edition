@@ -27,8 +27,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_stories.h"
 #include "data/data_user.h"
 #include "info/profile/info_profile_badge.h"
-#include "settings/settings_common.h"
-#include "styles/style_info.h"
 #include "info/profile/info_profile_emoji_status_panel.h"
 #include "info/stories/info_stories_widget.h"
 #include "info/info_memento.h"
@@ -84,11 +82,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/ui/settings/settings_main.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "boxes/abstract_box.h"
-#include "styles/style_ayu_icons.h"
 #include "lang_auto.h"
-#include "ayu/ui/settings/settings_main.h"
+#include "styles/style_ayu_icons.h"
+#include "styles/style_info.h"
 
 
 namespace Window {
@@ -112,7 +111,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString& text) {
+	return tr::ayu_AyuPreferences() | rpl::map([](const QString &text) {
 		return tr::link(text);
 	});
 }
@@ -332,7 +331,9 @@ MainMenu::MainMenu(
 	nullptr,
 	[=] { return controller->isGifPausedAtLeastFor(GifPauseReason::Layer); },
 	0,
-	Info::Profile::BadgeType::Extera | Info::Profile::BadgeType::ExteraSupporter | Info::Profile::BadgeType::ExteraCustom))
+	(Info::Profile::BadgeType::Extera
+		| Info::Profile::BadgeType::ExteraSupporter
+		| Info::Profile::BadgeType::ExteraCustom)))
 , _scroll(this, st::defaultSolidScroll)
 , _inner(_scroll->setOwnedWidget(
 	object_ptr<Ui::VerticalLayout>(_scroll.data())))
@@ -707,29 +708,37 @@ void MainMenu::setupMenu() {
 			st::mainMenuButton,
 			std::move(descriptor));
 	};
-	const auto addBadgedAction = [&](
+	const auto addToggledAction = [&](
 			rpl::producer<QString> text,
 			IconDescriptor &&descriptor,
-			rpl::producer<bool> shown,
-			QDate firstPublicReleaseDateWithBadge,
-			int badgeExtraDays = 0) {
+			rpl::producer<bool> shown) {
 		const auto result = _menu->add(
 			object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 				_menu,
 				CreateButtonWithIcon(
 					_menu,
-					rpl::duplicate(text),
+					std::move(text),
 					st::mainMenuButton,
 					std::move(descriptor))));
-		Ui::NewBadge::AddAfterButtonText(
-			result->entity(),
-			std::move(text),
-			st::mainMenuButton,
-			firstPublicReleaseDateWithBadge,
-			badgeExtraDays);
 		result->toggleOn(std::move(shown));
 		result->finishAnimating();
 		return result->entity();
+	};
+	const auto addBadgedAction = [&](
+			rpl::producer<QString> text,
+			IconDescriptor &&descriptor,
+			rpl::producer<bool> shown,
+			QDate firstPublicReleaseDateWithBadge) {
+		const auto result = addToggledAction(
+			rpl::duplicate(text),
+			std::move(descriptor),
+			std::move(shown));
+		Ui::NewBadge::AddAfterButtonText(
+			result,
+			std::move(text),
+			st::mainMenuButton,
+			firstPublicReleaseDateWithBadge);
+		return result;
 	};
 	if (!_controller->session().supportMode()) {
 		if (settings.showMyProfileInDrawer())
@@ -797,9 +806,8 @@ void MainMenu::setupMenu() {
 		if (settings.showLReadToggleInDrawer()) {
 			addAction(
 				tr::ayu_LReadMessages(),
-				{&st::ayuLReadMenuIcon}
-			)->setClickedCallback([=]() mutable
-			{
+				{ &st::ayuLReadMenuIcon }
+			)->setClickedCallback([=] {
 				auto &ghost = AyuSettings::ghost(&controller->session());
 				const auto prev = ghost.sendReadMessages();
 				ghost.setSendReadMessages(false);
@@ -812,7 +820,7 @@ void MainMenu::setupMenu() {
 		}
 
 		if (settings.showSReadToggleInDrawer()) {
-			auto callback = [=](Fn<void()> &&close) mutable {
+			const auto callback = [=](Fn<void()> &&close) {
 				auto &ghost = AyuSettings::ghost(&controller->session());
 				const auto prev = ghost.sendReadMessages();
 				ghost.setSendReadMessages(true);
@@ -822,68 +830,69 @@ void MainMenu::setupMenu() {
 
 				// slight delay for forums to send packets
 				dispatchToMainThread(crl::guard(controller, [=] {
-					auto &ghost = AyuSettings::ghost(&controller->session());
-					ghost.setSendReadMessages(prev);
+					AyuSettings::ghost(
+						&controller->session()
+					).setSendReadMessages(prev);
 				}), 200);
 				close();
 			};
 
 			addAction(
 				tr::ayu_SReadMessages(),
-				{&st::ayuSReadMenuIcon}
-			)->setClickedCallback([=]
-			{
-				auto box = Ui::MakeConfirmBox({
+				{ &st::ayuSReadMenuIcon }
+			)->setClickedCallback([=] {
+				controller->show(Ui::MakeConfirmBox({
 					.text = tr::ayu_ReadConfirmationBoxQuestion(),
 					.confirmed = callback,
-					.confirmText = tr::ayu_ReadConfirmationBoxActionText()
-				});
-				Ui::show(std::move(box));
+					.confirmText = tr::ayu_ReadConfirmationBoxActionText(),
+				}));
 			});
 		}
+
 		const auto session = &controller->session();
-		addBadgedAction(
+		if (settings.showMoneyInDrawer())
+		addToggledAction(
 			tr::lng_wallet_menu(),
 			{ &st::walletMenuIcon },
 			session->appConfig().value(
 			) | rpl::map([=] {
 				return session->appConfig().walletAvailable();
-			}) | rpl::distinct_until_changed(),
-			QDate(2026, 10, 9),
-			14
+			}) | rpl::distinct_until_changed()
 		)->setClickedCallback([=] {
 			controller->window().hideSettingsAndLayer();
 			Wallet::ShowWallet(session);
 		});
-		const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
-			controller->window().hideSettingsAndLayer();
-			if (!(modifiers & Qt::ControlModifier)) {
-				controller->openNews();
-			} else if (Api::NewsAvailable(session)) {
-				controller->showInNewWindow(Window::SeparateId(
-					Window::SeparateType::News,
-					session));
-			}
-			controller->removeLayerBlackout();
-		};
-		const auto news = addBadgedAction(
-			tr::lng_menu_news(),
-			{ &st::menuIconNews },
-			Api::NewsAvailableValue(session),
-			QDate(2026, 12, 3));
-		news->setClickedCallback([=] {
-			showNews(news->clickModifiers());
-		});
-		Ui::SetupButtonContextMenu(news, &st::popupMenuWithIcons, [=](
-				not_null<Ui::PopupMenu*> menu) {
-			menu->addAction(
-				tr::lng_context_new_window(tr::now),
-				[=] {
-					Ui::PreventDelayedActivation();
-					showNews(Qt::ControlModifier);
-				},
-				&st::menuIconNewWindow);
-		});
+		if (settings.showNewsInDrawer()) {
+			const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
+				controller->window().hideSettingsAndLayer();
+				if (!(modifiers & Qt::ControlModifier)) {
+					controller->openNews();
+				} else if (Api::NewsAvailable(session)) {
+					controller->showInNewWindow(Window::SeparateId(
+						Window::SeparateType::News,
+						session));
+				}
+				controller->removeLayerBlackout();
+			};
+			const auto news = addBadgedAction(
+				tr::lng_menu_news(),
+				{ &st::menuIconNews },
+				Api::NewsAvailableValue(session),
+				QDate(2026, 12, 3));
+			news->setClickedCallback([=] {
+				showNews(news->clickModifiers());
+			});
+			Ui::SetupButtonContextMenu(news, &st::popupMenuWithIcons, [=](
+					not_null<Ui::PopupMenu*> menu) {
+				menu->addAction(
+					tr::lng_context_new_window(tr::now),
+					[=] {
+						Ui::PreventDelayedActivation();
+						showNews(Qt::ControlModifier);
+					},
+					&st::menuIconNewWindow);
+			});
+		}
 	} else {
 		addAction(
 			tr::lng_profile_add_contact(),
@@ -946,6 +955,7 @@ void MainMenu::setupMenu() {
 			&_controller->window(),
 			toggle);
 	}, _nightThemeToggle->lifetime());
+
 	Core::App().settings().systemDarkModeValue(
 	) | rpl::on_next([=](std::optional<bool> darkMode) {
 		const auto darkModeEnabled
@@ -958,40 +968,33 @@ void MainMenu::setupMenu() {
 	}
 
 	if (settings.showGhostToggleInDrawer()) {
-		auto ghostActiveChanges = AyuSettings::getInstance().useGlobalGhostModeValue()
-			| rpl::map([controller = _controller](bool) {
-				return AyuSettings::ghost(&controller->session()).ghostModeActiveValue();
-			})
-			| rpl::flatten_latest();
+		const auto session = &controller->session();
+		auto ghostActiveChanges = settings.useGlobalGhostModeValue(
+		) | rpl::map([=](bool) {
+			return AyuSettings::ghost(session).ghostModeActiveValue();
+		}) | rpl::flatten_latest();
 
 		const auto ghostModeToggle = addAction(
 			tr::ayu_GhostModeToggle(),
-			{&st::ayuGhostIcon}
+			{ &st::ayuGhostIcon }
 		)->toggleOn(std::move(ghostActiveChanges));
 
 		ghostModeToggle->toggledChanges(
-		) | rpl::on_next(
-			[controller = _controller](bool ghostMode)
-			{
-				auto &ghost = AyuSettings::ghost(&controller->session());
-				ghost.setGhostModeEnabled(ghostMode);
-			},
-			ghostModeToggle->lifetime());
+		) | rpl::on_next([=](bool ghostMode) {
+			AyuSettings::ghost(session).setGhostModeEnabled(ghostMode);
+		}, ghostModeToggle->lifetime());
 	}
 
 	if (settings.showStreamerToggleInDrawer()) {
 		const auto streamerModeToggle = addAction(
 			tr::ayu_StreamerModeToggle(),
-			{&st::ayuStreamerModeMenuIcon}
-		)->toggleOn(AyuSettings::getInstance().streamerModeValue());
+			{ &st::ayuStreamerModeMenuIcon }
+		)->toggleOn(settings.streamerModeValue());
 
 		streamerModeToggle->toggledChanges(
-		) | rpl::on_next(
-			[=](bool enabled)
-			{
-				AyuSettings::getInstance().setStreamerMode(enabled);
-			},
-			streamerModeToggle->lifetime());
+		) | rpl::on_next([=](bool enabled) {
+			AyuSettings::getInstance().setStreamerMode(enabled);
+		}, streamerModeToggle->lifetime());
 	}
 }
 

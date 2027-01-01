@@ -26,10 +26,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat.h"
 #include "styles/style_media_view.h"
 
+#include <QtGui/QPainter>
+
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 
-#include <QtGui/QPainter>
 
 namespace Media::Stories {
 

@@ -29,6 +29,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QBuffer>
 #include <QtGui/QImageReader>
 
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+
+
 namespace Data {
 namespace {
 
@@ -535,7 +539,8 @@ void DocumentMedia::GenerateGoodThumbnail(
 			if (const auto active = document->activeMediaView()) {
 				active->setGoodThumbnail(result);
 			}
-			if (document->forbidsFileSave()) {
+			if (document->forbidsFileSave()
+				&& !AyuSettings::getInstance().saveDeletedMessages()) {
 				return;
 			}
 			document->owner().cache().put(
@@ -566,8 +571,8 @@ void DocumentMedia::ReadOrGenerateThumbnail(
 	const auto active = document->activeMediaView();
 	const auto got = [=](QByteArray value) {
 		if (value.isEmpty()) {
-			const auto bytes = active ? active->bytes() : QByteArray();
 			crl::on_main(guard, [=] {
+				const auto bytes = active ? active->bytes() : QByteArray();
 				GenerateGoodThumbnail(document, bytes);
 			});
 		} else if (active) {

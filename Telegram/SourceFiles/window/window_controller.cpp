@@ -47,6 +47,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_state.h"
+#include "data/data_session.h"
+#include "data/data_stories.h"
 #include "data/data_story.h"
 
 
@@ -111,10 +113,13 @@ Show::operator bool() const {
 Controller::Controller() : Controller(CreateArgs{ nullptr }) {
 }
 
-Controller::Controller(SeparateId id, MsgId showAtMsgId)
+Controller::Controller(
+	SeparateId id,
+	MsgId showAtMsgId,
+	const MessageHighlightId &highlight)
 : Controller(CreateArgs{ id }) {
 	if (id) {
-		showAccount(id.account, showAtMsgId);
+		showAccount(id.account, showAtMsgId, highlight);
 	}
 }
 
@@ -151,12 +156,13 @@ Main::Account &Controller::account() const {
 }
 
 void Controller::showAccount(not_null<Main::Account*> account) {
-	showAccount(account, ShowAtUnreadMsgId);
+	showAccount(account, ShowAtUnreadMsgId, {});
 }
 
 void Controller::showAccount(
 		not_null<Main::Account*> account,
-		MsgId singlePeerShowAtMsgId) {
+		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight) {
 	Expects(isPrimary() || _id.account == account);
 
 	const auto prevAccount = _id.account;
@@ -198,7 +204,18 @@ void Controller::showAccount(
 		_widget.updateWindowIcon();
 		if (session) {
 			setupSideBar();
-			setupMain(singlePeerShowAtMsgId, std::move(oldContentCache));
+			setupMain(
+				singlePeerShowAtMsgId,
+				highlight,
+				std::move(oldContentCache));
+
+			_widget.setSimLock(session->updates().simRestricted());
+			session->updates().simRestrictionChanges(
+			) | rpl::on_next([=](bool restricted) {
+				_widget.setSimLock(restricted);
+				checkLockByTerms();
+				_widget.updateGlobalMenu();
+			}, _sessionController->lifetime());
 
 			session->updates().isIdleValue(
 			) | rpl::filter([=](bool idle) {
@@ -281,6 +298,8 @@ void Controller::checkLockByTerms() {
 			_termsBox->closeBox();
 		}
 		return;
+	} else if (Core::App().passcodeLocked() || _widget.simLocked()) {
+		return;
 	}
 	hideSettingsAndLayer(anim::type::instant);
 	Wallet::CloseWallet(&account().session());
@@ -300,6 +319,7 @@ void Controller::checkLockByTerms() {
 		if (const auto session = account().maybeSession()) {
 			session->api().acceptTerms(id);
 			session->unlockTerms();
+			Core::App().checkStartSettings();
 			if (!mention.isEmpty()) {
 				MentionClickHandler(mention).onClick({});
 			}
@@ -312,7 +332,11 @@ void Controller::checkLockByTerms() {
 	}, box->lifetime());
 
 	QObject::connect(box.get(), &QObject::destroyed, [=] {
-		crl::on_main(widget(), [=] { checkLockByTerms(); });
+		crl::on_main(widget(), [=] {
+			if (!_termsBox) {
+				checkLockByTerms();
+			}
+		});
 	});
 
 	_termsBox = box;
@@ -376,7 +400,8 @@ auto Controller::sessionControllerValue() const
 }
 
 bool Controller::locked() const {
-	if (Core::App().passcodeLocked()/* || Core::App().setupEmailLocked()*/) {
+	if (Core::App().passcodeLocked()/* || Core::App().setupEmailLocked()*/
+		|| _widget.simLocked()) {
 		return true;
 	} else if (const auto controller = sessionController()) {
 		return controller->session().termsLocked().has_value();
@@ -401,6 +426,7 @@ void Controller::clearPasscodeLock() {
 		showAccount(&Core::App().activeAccount());
 	} else {
 		_widget.clearPasscodeLock();
+		checkLockByTerms();
 	}
 }
 
@@ -420,15 +446,22 @@ void Controller::clearSetupEmailLock() {
 void Controller::setupIntro(
 		Main::Account *accountBeforeIntro,
 		QPixmap oldContentCache) {
-	_widget.setupIntro(Intro::EnterPoint::Qr, accountBeforeIntro, std::move(oldContentCache));
+	_widget.setupIntro(
+		Intro::EnterPoint::Qr,
+		accountBeforeIntro,
+		std::move(oldContentCache));
 }
 
 void Controller::setupMain(
 		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight,
 		QPixmap oldContentCache) {
 	Expects(_sessionController != nullptr);
 
-	_widget.setupMain(singlePeerShowAtMsgId, std::move(oldContentCache));
+	_widget.setupMain(
+		singlePeerShowAtMsgId,
+		highlight,
+		std::move(oldContentCache));
 
 	if (const auto id = Ui::Emoji::NeedToSwitchBackToId()) {
 		Ui::Emoji::LoadAndSwitchTo(&_sessionController->session(), id);
@@ -658,21 +691,40 @@ void Controller::openInMediaView(Media::View::OpenRequest &&request) {
 			&& !ghost.sendReadStoriesLocked()
 			&& !ghost.isGhostModeActive();
 		if (suggestGhostMode) {
-			const auto controller = request.controller();
+			const auto hadController = (request.controller() != nullptr);
+			const auto weakController = base::make_weak(request.controller());
+			const auto weakSession = base::make_weak(&story->session());
+			const auto storyId = story->fullId();
 			const auto context = request.storiesContext();
+			const auto open = [=](bool enableGhost) {
+				const auto session = weakSession.get();
+				const auto controller = weakController.get();
+				if (!session || (hadController && !controller)) {
+					return;
+				}
+				const auto maybeStory = session->data().stories().lookup(
+					storyId);
+				if (!maybeStory) {
+					return;
+				}
+				if (enableGhost) {
+					AyuSettings::ghost(session).setGhostModeEnabled(true);
+					AyuState::setDisableGhostModeOnStoryClose(session);
+				}
+				_openInMediaViewRequests.fire(Media::View::OpenRequest(
+					controller,
+					*maybeStory,
+					context));
+			};
 			show(Ui::MakeConfirmBox({
 				.text = tr::ayu_SuggestGhostModeStoryText(tr::now, tr::rich),
 				.confirmed = [=](Fn<void()> close) {
 					close();
-					AyuSettings::ghost(&story->session()).setGhostModeEnabled(true);
-					AyuState::setDisableGhostModeOnStoryClose(&story->session());
-					_openInMediaViewRequests.fire(
-						Media::View::OpenRequest(controller, story, context));
+					open(true);
 				},
 				.cancelled = [=](Fn<void()> close) {
 					close();
-					_openInMediaViewRequests.fire(
-						Media::View::OpenRequest(controller, story, context));
+					open(false);
 				},
 				.confirmText = tr::ayu_SuggestGhostModeStoryActionTextYes(),
 				.cancelText = tr::ayu_SuggestGhostModeStoryActionTextNo(),
@@ -759,6 +811,15 @@ void Controller::checkHighlightControl(const QString &id, QWidget *widget) {
 
 rpl::lifetime &Controller::lifetime() {
 	return _lifetime;
+}
+
+not_null<Controller*> EnsurePrimaryWindowFor(
+		not_null<Main::Account*> account) {
+	auto &app = Core::App();
+	if (!app.separateWindowFor(account)) {
+		app.domain().activate(account);
+	}
+	return app.ensureSeparateWindowFor(account);
 }
 
 } // namespace Window

@@ -42,7 +42,6 @@ bool CanComposeWithAi(
 		not_null<Main::Session*> session,
 		not_null<Ui::InputField*> field) {
 	if (!AyuSettings::getInstance().showAiEditorButtonInMessageField()
-		|| HideAiButtonOption.value()
 		|| session->data().aiComposeTones().list().empty()) {
 		return false;
 	}

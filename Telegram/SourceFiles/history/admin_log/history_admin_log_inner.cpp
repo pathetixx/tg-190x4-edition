@@ -75,16 +75,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/inactive_press.h"
 #include "ui/ui_utility.h"
 #include "ui/vertical_list.h"
+#include "window/window_moderation_undo.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_chat.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
-#include <QtGui/QGuiApplication>
-#include <QtGui/QClipboard>
 
 namespace AdminLog {
 namespace {
@@ -154,6 +155,22 @@ struct RequestFilter {
 		flags |= MTPchannels_GetAdminLog::Flag::f_admins;
 	}
 	return { flags, events, std::move(admins) };
+}
+
+[[nodiscard]] const OwnedItem *FindOwnedItem(
+		const std::vector<OwnedItem> &items,
+		FullMsgId itemId) {
+	const auto i = ranges::find(items, itemId, [](const OwnedItem &item) {
+		return item->data()->fullId();
+	});
+	return (i != end(items)) ? &*i : nullptr;
+}
+
+[[nodiscard]] const OwnedItem *FindOwnedItem(
+		const std::vector<OwnedItem> &items,
+		HistoryView::Element *view) {
+	const auto i = ranges::find(items, view, &OwnedItem::get);
+	return (i != end(items)) ? &*i : nullptr;
 }
 
 } // namespace
@@ -2270,6 +2287,9 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 	auto view = Element::Hovered()
 		? Element::Hovered()
 		: Element::HoveredLink();
+	const auto ownedView = view
+		&& myView(view)
+		&& (viewForItem(view->data()) == view);
 	const auto lnkPhoto = link
 		? reinterpret_cast<PhotoData*>(
 			link->property(kPhotoLinkMediaProperty).toULongLong())
@@ -2387,9 +2407,26 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				tr::lng_context_copy_selected(tr::now),
 				[this] { copySelectedText(); },
 				&st::menuIconCopy);
-			if (item && !Ui::SkipTranslate(getSelectedText().rich)) {
+			const auto selectionAllowed = [=] {
+				if (!_selectedItem) {
+					return false;
+				}
+				auto row = FindOwnedItem(_items, _selectedItem);
+				if (!row) {
+					row = FindOwnedItem(_summaryItems, _selectedItem);
+				}
+				return row
+					&& !row->restricted()
+					&& !row->previousRestricted();
+			};
+			if (item
+				&& !Ui::SkipTranslate(&session(), getSelectedText().rich)
+				&& selectionAllowed()) {
 				const auto peer = item->history()->peer;
 				_menu->addAction(tr::lng_context_translate_selected({}), [=] {
+					if (!selectionAllowed()) {
+						return;
+					}
 					_controller->show(Box(
 						Ui::TranslateBox,
 						peer,
@@ -2420,14 +2457,24 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						copyContextText(itemId);
 					}, &st::menuIconCopy);
 				}
-				if (!item->isService() && !Ui::SkipTranslate(item->originalText())) {
-					const auto peer = item->history()->peer;
+				const auto row = ownedView
+					? FindOwnedItem(_items, itemId)
+					: nullptr;
+				if (!item->isService()
+					&& !Ui::SkipTranslate(&session(), item->originalText())
+					&& row
+					&& !row->restricted()) {
 					_menu->addAction(tr::lng_context_translate({}), [=] {
+						const auto source = FindOwnedItem(_items, itemId);
+						if (!source || source->restricted()) {
+							return;
+						}
+						const auto data = (*source)->data();
 						_controller->show(Box(
 							Ui::TranslateBox,
-							peer,
+							data->history()->peer,
 							MsgId(),
-							item->originalText(),
+							data->originalText(),
 							false));
 					}, &st::menuIconTranslate);
 				}
@@ -2446,7 +2493,7 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				&st::menuIconCopy);
 		}
 	}
-	if (view && myView(view) && (viewForItem(view->data()) == view)) {
+	if (ownedView) {
 		Tgw::AddLogAction(_menu, view, _controller->uiShow());
 	}
 
@@ -2541,7 +2588,8 @@ void InnerWidget::copyContextText(FullMsgId itemId) {
 void InnerWidget::showUnbanMenu(
 		not_null<Ui::PopupMenu*> parent,
 		not_null<PeerData*> participant) {
-	if (parent->isHidden()) {
+	if (parent->isHidden()
+		|| ranges::any_of(parent->items(), &Ui::Menu::ItemBase::isDown)) {
 		return;
 	}
 	using Phase = Ui::PopupMenu::AnimatePhase;
@@ -2606,6 +2654,10 @@ void InnerWidget::showUnbanMenu(
 		const auto insideMenu = menu->geometry().contains(global);
 		const auto insideParent = weakParent
 			&& weakParent->geometry().contains(global);
+		if (insideParent && e->type() == QEvent::MouseButtonPress) {
+			menu->setAttribute(Qt::WA_NoMouseReplay);
+			weakParent->setAttribute(Qt::WA_NoMouseReplay);
+		}
 		if (!insideMenu && !insideParent) {
 			if (e->type() == QEvent::MouseButtonPress) {
 				menu->hideMenu(true);
@@ -2806,11 +2858,14 @@ void InnerWidget::suggestRestrictParticipant(
 			}, [=] {
 				lifetime->destroy();
 			}, *lifetime);
-			participant->session().api().chatParticipants().kick(
+			const auto changed = crl::guard(this, [=](bool banned) {
+				setParticipantBanned(participant, banned);
+			});
+			const auto apply = Window::MakeModerationAction(
 				_channel,
-				participant,
-				{ _channel->restrictions(), 0 });
-			setParticipantBanned(participant, true);
+				std::nullopt,
+				changed);
+			apply(participant, _channel);
 		};
 		const auto addAction = Ui::Menu::CreateAddActionCallback(_menu);
 		addAction({

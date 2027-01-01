@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_location.h"
+#include "core/launcher.h"
 #include "core/update_checker.h"
 #include "core/version.h"
 #include "data/data_document.h"
@@ -96,12 +97,6 @@ bool _backgroundCanWrite = true;
 int32 _oldSettingsVersion = 0;
 bool _settingsRewriteNeeded = false;
 bool _settingsWriteAllowed = false;
-
-enum class WriteMapWhen {
-	Now,
-	Fast,
-	Soon,
-};
 
 bool CheckStreamStatus(QDataStream &stream) {
 	if (stream.status() != QDataStream::Ok) {
@@ -253,7 +248,8 @@ bool _readOldUserSettings(bool remove, ReadSettingsContext &context) {
 	// We dropped old test authorizations when migrated to multi auth.
 	//const auto testPrefix = (cTestMode() ? u"_test"_q : QString());
 	const auto testPrefix = QString();
-	QFile file(cWorkingDir() + cDataFile() + testPrefix + u"_config"_q);
+	const auto dataFile = Core::Launcher::Instance().dataFile();
+	auto file = QFile(cWorkingDir() + dataFile + testPrefix + u"_config"_q);
 	if (file.open(QIODevice::ReadOnly)) {
 		LOG(("App Info: reading old user config..."));
 		qint32 version = 0;
@@ -334,7 +330,8 @@ bool _readOldMtpData(bool remove, ReadSettingsContext &context) {
 	// We dropped old test authorizations when migrated to multi auth.
 	//const auto testPostfix = (cTestMode() ? u"_test"_q : QString());
 	const auto testPostfix = QString();
-	QFile file(cWorkingDir() + cDataFile() + testPostfix);
+	const auto dataFile = Core::Launcher::Instance().dataFile();
+	auto file = QFile(cWorkingDir() + dataFile + testPostfix);
 	if (file.open(QIODevice::ReadOnly)) {
 		LOG(("App Info: reading old keys..."));
 		qint32 version = 0;
@@ -888,6 +885,9 @@ public:
 			_doc = nullptr;
 		}
 	}
+	[[nodiscard]] bool readable() const {
+		return _doc != nullptr;
+	}
 	void process() override {
 		if (!_doc) return;
 
@@ -932,10 +932,16 @@ void countVoiceWaveform(not_null<Data::DocumentMedia*> media) {
 	const auto document = media->owner();
 	if (const auto voice = document->voice()) {
 		if (_localLoader) {
+			auto task = std::make_unique<CountWaveformTask>(media);
+			if (!task->readable()) {
+				voice->waveform.resize(1);
+				voice->waveform[0] = -2;
+				voice->wavemax = 0;
+				return;
+			}
 			voice->waveform.resize(1 + sizeof(TaskId));
 			voice->waveform[0] = -1; // counting
-			TaskId taskId = _localLoader->addTask(
-				std::make_unique<CountWaveformTask>(media));
+			const auto taskId = _localLoader->addTask(std::move(task));
 			memcpy(voice->waveform.data() + 1, &taskId, sizeof(taskId));
 		}
 	}

@@ -18,7 +18,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_drafts.h"
 #include "dialogs/dialogs_key.h"
 #include "history/view/controls/compose_controls_common.h"
-#include "history/view/controls/history_view_bot_menu_button.h"
 #include "history/view/controls/history_view_compose_draft_writer.h"
 #include "ui/effects/animations.h"
 #include "ui/widgets/fields/input_field.h"
@@ -28,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 class History;
 class DocumentData;
 class SendFilesBox;
+struct SendFilesComposerReply;
 struct InlineBotQuery;
 
 namespace style {
@@ -49,7 +49,6 @@ class FieldAutocomplete;
 } // namespace ChatHelpers
 
 namespace Data {
-struct MessagePosition;
 struct Draft;
 struct ComposeStash;
 struct LocalDraftAddition;
@@ -83,6 +82,7 @@ struct PreparedList;
 struct SendStarButtonState;
 class ReactionFlyAnimation;
 class ChatStyle;
+class BoxContent;
 } // namespace Ui
 
 namespace Ui::Emoji {
@@ -112,6 +112,8 @@ enum class SendProgressType;
 } // namespace Api
 
 namespace HistoryView::Controls {
+struct AgentChatState;
+class AgentModelPill;
 class RichDraftPreview;
 class VoiceRecordBar;
 class TTLButton;
@@ -126,6 +128,7 @@ class StashHintManager;
 
 namespace HistoryView {
 
+class BotMenuButton;
 class FieldHeader;
 
 enum class ComposeControlsMode {
@@ -139,6 +142,7 @@ struct ComposeControlsDescriptor {
 	const style::ComposeControls *stOverride = nullptr;
 	std::shared_ptr<ChatHelpers::Show> show;
 	Fn<void(not_null<DocumentData*>)> unavailableEmojiPasted;
+	Fn<void()> gifCaptionRequested;
 	ComposeControlsMode mode = ComposeControlsMode::Normal;
 	Fn<SendMenu::Details()> sendMenuDetails = nullptr;
 	Window::SessionController *regularWindow = nullptr;
@@ -159,6 +163,7 @@ struct ComposeControlsDescriptor {
 	rpl::producer<bool> botKeyboardShownToggleShown;
 	rpl::producer<bool> botKeyboardHideToggleShown;
 	rpl::producer<bool> botCommandStartShownExtraGuard;
+	rpl::producer<Controls::AgentChatState> agentChat;
 };
 
 class ComposeControls final {
@@ -229,12 +234,15 @@ public:
 	[[nodiscard]] rpl::producer<> replyToForwardRequests() const;
 	[[nodiscard]] rpl::producer<VoiceToSend> sendVoiceRequests() const;
 	[[nodiscard]] rpl::producer<QString> sendCommandRequests() const;
+	[[nodiscard]] bool showEphemeralScheduleError(const QString &text) const;
 	[[nodiscard]] rpl::producer<MessageToEdit> editRequests() const;
 	[[nodiscard]] rpl::producer<std::optional<bool>> attachRequests() const;
 	void setSendAsFileConfirmed(
 		Fn<void(
 			std::shared_ptr<Ui::PreparedBundle>,
-			Api::SendOptions)> confirmed);
+			Api::SendOptions)> confirmed,
+		Fn<void(not_null<SendFilesBox*>, Fn<void()>)> setupBox = nullptr);
+	void setSendAsFileReplyTo(Fn<SendFilesComposerReply()> replyTo);
 	void closeSendAsFileBox(bool restoreText = true);
 	void processChosenSticker(FileChosen &&chosen);
 	void clearFieldAfterStickerSend();
@@ -270,6 +278,7 @@ public:
 	bool returnTabbedSelector();
 
 	[[nodiscard]] bool isEditingMessage() const;
+	[[nodiscard]] FullMsgId editMsgId() const;
 	[[nodiscard]] rpl::producer<FullMsgId> editMsgIdValue() const;
 	[[nodiscard]] bool readyToForward() const;
 	[[nodiscard]] const HistoryItemsList &forwardItems() const;
@@ -311,7 +320,9 @@ public:
 	void selectAllFieldText();
 	void clear(bool keepReply = false, const TextWithTags *sent = nullptr);
 	void hidePanelsAnimated();
-	void clearListenState();
+	void clearListenState(
+		const base::weak_ptr<Controls::ListenWrap> &preview);
+	void applyDraftHeldByRecording();
 	void discardVoiceRecording();
 
 	void clearChosenStarsForMessage();
@@ -324,6 +335,7 @@ public:
 	[[nodiscard]] bool isLockPresent() const;
 	[[nodiscard]] bool isTTLButtonShown() const;
 	[[nodiscard]] bool isRecording() const;
+	[[nodiscard]] bool isRecordingActive() const;
 	[[nodiscard]] bool isRecordingPressed() const;
 	[[nodiscard]] rpl::producer<bool> recordingActiveValue() const;
 	[[nodiscard]] rpl::producer<bool> hasSendTextValue() const;
@@ -342,6 +354,7 @@ public:
 	void applyCloudDraft();
 	void applyLocalDraftAddition(const Data::LocalDraftAddition &addition);
 	bool applyReleasedDraft(not_null<Dialogs::Entry*> entry);
+	bool applySentRichDraft();
 	void applyDraft(
 		FieldHistoryAction fieldHistoryAction = FieldHistoryAction::Clear);
 
@@ -409,24 +422,20 @@ private:
 	void updateControlsVisibility();
 	void updateControlsGeometry(QSize size);
 	void updateAiButtonVisibility();
-	void updateAiButtonGeometry();
 	void initSendAsFileButton();
-	void fireSendTextAsFile(const QString &fileText);
+	void fireSendTextAsFile(const QString &fileText, bool fromPaste = false);
 	[[nodiscard]] bool checkLargeTextPaste(
 		not_null<const QMimeData*> data,
 		Ui::InputField::MimeAction action);
 	void updateSendAsFileVisibility();
-	void updateSendAsFileGeometry();
 	void initExpandButton();
 	void updateExpandButtonVisibility();
-	void updateExpandButtonGeometry();
 	[[nodiscard]] bool canShowRichEditor() const;
 	void showRichEditor();
 	void showRichEditorWithPaste(std::shared_ptr<QMimeData> data);
 	void offerRichPaste(not_null<const QMimeData*> data);
 	void initDiscardRichDraftButton();
 	void updateDiscardRichDraftVisibility();
-	void updateDiscardRichDraftGeometry();
 	void setupSendMenu(
 		not_null<Ui::RpWidget*> button,
 		Fn<void(Api::SendOptions)> send);
@@ -638,6 +647,8 @@ private:
 	bool _suggestPostActive = false;
 	base::unique_qptr<Ui::IconButton> _botKeyboardShow;
 	base::unique_qptr<Ui::IconButton> _botKeyboardHide;
+	base::unique_qptr<Controls::AgentModelPill> _agentPill;
+	QPointer<Ui::BoxContent> _agentConnectBox;
 	rpl::variable<bool> _botCommandStartExtraGuard = true;
 
 	std::unique_ptr<InlineBots::Layout::Widget> _inlineResults;
@@ -659,6 +670,7 @@ private:
 	const Fn<void(QString)> _processShortcut;
 	const Fn<bool(int)> _moderateKeyActivateCallback;
 	const Fn<void(not_null<DocumentData*>)> _unavailableEmojiPasted;
+	const Fn<void()> _gifCaptionRequested;
 
 	rpl::event_stream<Api::SendOptions> _sendCustomRequests;
 	rpl::event_stream<> _replyToForwardRequests;
@@ -675,7 +687,9 @@ private:
 	rpl::event_stream<not_null<QKeyEvent*>> _editLastMessageRequests;
 	rpl::event_stream<std::optional<bool>> _attachRequests;
 	Fn<void(std::shared_ptr<Ui::PreparedBundle>, Api::SendOptions)> _sendAsFileConfirmed;
+	Fn<SendFilesComposerReply()> _sendAsFileReplyTo;
 	QPointer<SendFilesBox> _sendAsFileBox;
+	Fn<void(not_null<SendFilesBox*>, Fn<void()>)> _sendAsFileSetupBox;
 	rpl::event_stream<> _likeToggled;
 	rpl::event_stream<ReplyNextRequest> _replyNextRequests;
 	rpl::event_stream<> _replyCancelled;
@@ -697,6 +711,8 @@ private:
 	crl::time _saveDraftStart = 0;
 	bool _saveDraftText = false;
 	Data::DraftKey _draftHeldByRecording = Data::DraftKey::None();
+	Data::DraftKey _draftHeldWithoutField = Data::DraftKey::None();
+	FullReplyTo _replyAtFieldHold;
 	Controls::DraftWriter _draftWriter;
 	base::Timer _saveDraftTimer;
 	base::Timer _saveCloudDraftTimer;

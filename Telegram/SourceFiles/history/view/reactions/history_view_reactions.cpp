@@ -35,9 +35,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
-#include "ayu/features/message_shot/message_shot.h"
-#include "ayu/ui/ayu_userpic.h"
 #include "ayu/features/filters/filters_controller.h"
+#include "ayu/features/message_shot/message_shot.h"
 
 
 namespace HistoryView::Reactions {
@@ -45,7 +44,8 @@ namespace {
 
 constexpr auto kInNonChosenOpacity = 0.12;
 constexpr auto kOutNonChosenOpacity = 0.18;
-constexpr auto kMaxRecentUserpics = 3;
+constexpr auto kMaxRecentUserpics
+	= Data::MessageReactions::kMaxRecentUserpics;
 constexpr auto kMaxNicePerRow = 5;
 
 [[nodiscard]] QColor AdaptChosenServiceFg(QColor serviceBg) {
@@ -476,6 +476,7 @@ void InlineList::paint(
 	const auto skip = (size - st::reactionInlineImage) / 2;
 	const auto tags = areTags();
 	const auto inbubble = (_data.flags & Data::Flag::InBubble);
+	const auto plain = (_data.flags & Data::Flag::Bubbleless);
 	const auto flipped = (_data.flags & Data::Flag::Flipped);
 	p.setFont(tags ? st::reactionInlineTagFont : st::semiboldFont);
 	for (const auto &button : _buttons) {
@@ -525,7 +526,9 @@ void InlineList::paint(
 				color = (!chosen
 					? st->msgServiceBg()
 					: button.paid
-					? st->creditsBg2()
+					? (plain ? st->creditsBg3() : st->creditsBg2())
+					: plain
+					? st->activeButtonBg()
 					: st->msgServiceFg())->c;
 			}
 
@@ -539,9 +542,7 @@ void InlineList::paint(
 			if (tags) {
 				paintTagBg(p, fill, color);
 			} else {
-				const auto radius = AyuUserpic::ComputeRadiusF(fill.height());
-				p.setBrush(color);
-				p.drawRoundedRect(fill, radius, radius);
+				st->paintReactionBackground(p, fill, color);
 			}
 			if (inbubble && !chosen) {
 				p.setOpacity(bubbleProgress);
@@ -551,7 +552,11 @@ void InlineList::paint(
 			button.image = _owner->resolveReactionImageFor(button.id);
 		}
 
-		const auto textFg = !inbubble
+		const auto textFg = (plain && chosen)
+			? (button.paid
+				? st->historyFileInIconFg()
+				: st->activeButtonFg())
+			: !inbubble
 			? (chosen
 				? QPen(AdaptChosenServiceFg(st->msgServiceBg()->c))
 				: st->msgServiceFg())
@@ -637,9 +642,8 @@ void InlineList::paint(
 			p.setOpacity(1.);
 		}
 	}
-	if (!animations.empty()
-		&& context.reactionInfo
-		&& !AyuFeatures::MessageShot::isTakingShot()) { // fix crash when taking shot
+	if (!animations.empty() && context.reactionInfo
+		&& !AyuFeatures::MessageShot::isTakingShot()) {
 		const auto now = context.now;
 		context.reactionInfo->effectPaint = [
 			now,
@@ -917,18 +921,13 @@ void InlineList::continueAnimations(base::flat_map<
 InlineListData InlineListDataFromMessage(not_null<Element*> view) {
 	using Flag = InlineListData::Flag;
 	const auto item = view->data();
+	const auto peer = item->history()->peer;
 	const auto &settings = AyuSettings::getInstance();
-	if (!settings.showChannelReactions()
-		&& item->history()->peer->isChannel()
-		&& !item->history()->peer->isMegagroup()) {
-		return InlineListData();
-	}
-	if (!settings.showGroupReactions()
-		&& item->history()->peer->isMegagroup()) {
-		return InlineListData();
-	}
-	if (!settings.showPrivateChatReactions()
-		&& item->history()->peer->isUser()) {
+	if ((peer->isChannel()
+			&& !peer->isMegagroup()
+			&& !settings.showChannelReactions())
+		|| (peer->isMegagroup() && !settings.showGroupReactions())
+		|| (peer->isUser() && !settings.showPrivateChatReactions())) {
 		return InlineListData();
 	}
 	auto result = InlineListData();
@@ -977,57 +976,68 @@ InlineListData InlineListDataFromMessage(not_null<Element*> view) {
 	} else {
 		const auto &recent = item->recentReactions();
 		const auto showUserpics = [&] {
-			if (recent.size() != result.reactions.size()) {
-				return false;
-			}
 			auto sum = 0;
 			for (const auto &reaction : result.reactions) {
-				if ((sum += reaction.count) > kMaxRecentUserpics) {
+				if (!reaction.count
+					|| (sum += reaction.count) > kMaxRecentUserpics) {
 					return false;
 				}
-				const auto i = recent.find(reaction.id);
-				if (i == end(recent) || reaction.count != i->second.size()) {
+				const auto &id = reaction.id;
+				const auto i = recent.find(id);
+				if (i != end(recent) && i->second.size() == reaction.count) {
+					continue;
+				}
+				const auto &peers = item->reactionParticipants(id);
+				if (peers.size() != reaction.count) {
 					return false;
 				}
 			}
 			return true;
 		}();
 		if (showUserpics) {
-			result.recent.reserve(recent.size());
-			for (const auto &[id, list] : recent) {
-				auto &out = result.recent.emplace(id).first->second;
-				out.reserve(list.size());
-				for (const auto &r : list) {
-					out.push_back(r.peer);
+			using Data::RecentReaction;
+			result.recent.reserve(result.reactions.size());
+			for (const auto &reaction : result.reactions) {
+				const auto &id = reaction.id;
+				const auto i = recent.find(id);
+				if (i != end(recent) && i->second.size() == reaction.count) {
+					result.recent[id] = i->second
+						| ranges::views::transform(&RecentReaction::peer)
+						| ranges::to_vector;
+				} else {
+					result.recent[id] = item->reactionParticipants(id);
 				}
 			}
 		}
 	}
-	if (AyuSettings::getInstance().filtersEnabled()) {
+	if (settings.filtersEnabled()) {
 		for (auto &[id, peers] : result.recent) {
-			peers.erase(ranges::remove_if(peers, [](not_null<PeerData*> peer) {
-				return FiltersController::isBlocked(peer);
+			peers.erase(ranges::remove_if(peers, [](not_null<PeerData*> p) {
+				return FiltersController::isBlocked(p);
 			}), end(peers));
 		}
-		for (auto i = result.reactions.begin(); i != result.reactions.end();) {
+		auto &reactions = result.reactions;
+		for (auto i = reactions.begin(); i != reactions.end();) {
 			const auto j = result.recent.find(i->id);
 			if (j == end(result.recent)) {
 				++i;
 				continue;
 			}
-			if (const auto hidden = i->count - int(j->second.size()); hidden > 0) {
-				i->count -= hidden;
-			}
+			i->count = std::min(i->count, int(j->second.size()));
 			if (i->count > 0) {
 				++i;
 			} else {
 				result.recent.erase(j);
-				i = result.reactions.erase(i);
+				i = reactions.erase(i);
 			}
 		}
 	}
 	result.flags = (view->hasOutLayout() ? Flag::OutLayout : Flag())
-		| (view->embedReactionsInBubble() ? Flag::InBubble : Flag())
+		| (view->bubbleless()
+			? Flag::Bubbleless
+			: view->embedReactionsInBubble()
+			? Flag::InBubble
+			: Flag())
 		| (item->reactionsAreTags() ? Flag::Tags : Flag())
 		| (item->isService() ? Flag::Centered : Flag());
 	return result;

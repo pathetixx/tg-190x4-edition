@@ -93,7 +93,7 @@ public:
 	void hideFast();
 	void dismiss();
 	void discardPendingResults();
-	void clearListenState();
+	void clearListenState(const base::weak_ptr<ListenWrap> &preview);
 	void discardRecognition();
 
 	void orderControls();
@@ -111,9 +111,10 @@ public:
 
 	void requestToSendWithOptions(Api::SendOptions options);
 
-	void setStartRecordingFilter(
+	void setRecordingCallbacks(
 		Fn<PeerData*()> peer,
-		FilterCallback &&callback);
+		Fn<FullMsgId()> replyTo,
+		FilterCallback &&startFilter);
 	void setTTLFilter(FilterCallback &&callback);
 	void setPauseInsteadSend(bool pauseInsteadSend);
 
@@ -156,12 +157,13 @@ private:
 	void checkTipRequired();
 
 	[[nodiscard]] PeerData *currentPeer() const;
+	[[nodiscard]] FullMsgId groupEphemeralReply() const;
 	[[nodiscard]] bool startRefused();
 	[[nodiscard]] bool voiceSendRefused();
 
 	void stop(bool send);
+	void pauseFullRecord();
 	void stopRecording(StopType type, bool ttlBeforeHide = false);
-	void sendWithConfirmation(VoiceToSend data);
 	void visibilityAnimate(bool show, Fn<void()> &&callback);
 
 	void drawDuration(QPainter &p);
@@ -171,7 +173,7 @@ private:
 	void startRedCircleAnimation();
 	void installListenStateFilter();
 
-	void startRecording();
+	void startRecording(std::optional<Ui::RoundVideoResult> prefix = {});
 	void lockRecognizer();
 	void prepareOnSendPress();
 	[[nodiscard]] bool applyListenTrimForResume();
@@ -218,10 +220,12 @@ private:
 	crl::time _pausedRawDuration = 0;
 	crl::time _resumeRawDuration = 0;
 	bool _resumeFromTrimmedListen = false;
+	bool _resumeTailLost = false;
 	rpl::variable<bool> _paused;
 	std::shared_ptr<bool> _deleted;
 	base::has_weak_ptr _resultGuard;
 	PeerData *_recordingPeer = nullptr;
+	std::optional<FullMsgId> _privateReplyAtSend;
 
 	base::Timer _startTimer;
 
@@ -240,6 +244,7 @@ private:
 	Ui::Text::String _message;
 
 	Fn<PeerData*()> _peer;
+	Fn<FullMsgId()> _replyTo;
 	QString _textOnlyRefusal;
 	FilterCallback _startRecordingFilter;
 	FilterCallback _hasTTLFilter;
@@ -266,10 +271,12 @@ private:
 	rpl::lifetime _videoCapturerLifetime;
 	bool _recordingVideo = false;
 	bool _fullRecord = false;
+	bool _roundPauseRequested = false;
 
-	std::unique_ptr<Speech::Recognizer> _recognizer;
+	std::shared_ptr<Speech::Recognizer> _recognizer;
 	std::unique_ptr<VoiceLiveText> _liveText;
 	base::unique_qptr<Ui::RpWidget> _liveTextGhost;
+	Fn<rpl::producer<HistoryTranscription>()> _sendingTranscription;
 
 	const style::font &_cancelFont;
 

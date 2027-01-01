@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/share_box.h"
 
 #include "api/api_premium.h"
+#include "api/api_sending.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "base/qthelp_url.h"
@@ -75,11 +76,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_layers.h"
 #include "styles/style_share_box.h"
 
-#include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 
 // AyuGram includes
 #include "ayu/features/forward/ayu_forward.h"
+#include "ayu/utils/qt_key_modifiers_extended.h"
+
 
 namespace {
 constexpr auto kStoryRepostLottieStartDelay = crl::time(450);
@@ -208,6 +211,8 @@ private:
 	not_null<Chat*> getChat(not_null<History*> history);
 	void setActive(int active);
 	void updateUpon(const QPoint &pos);
+	[[nodiscard]] int restingIndexAt(QPoint pos) const;
+	[[nodiscard]] std::pair<int, int> cellsInside(QRect r) const;
 
 	void refresh();
 
@@ -276,6 +281,7 @@ ShareBox::ShareBox(QWidget*, Descriptor &&descriptor)
 	? std::move(_descriptor.copyLinkText)
 	: tr::lng_share_copy_link())
 , _searchTimer([=] { searchByUsername(); }) {
+	_forwardOptions.dropNames = _descriptor.forwardOptions.dropNames;
 	if (_bottomWidget) {
 		_bottomWidget->setParent(this);
 		_bottomWidget->resizeToWidth(st::boxWideWidth);
@@ -322,6 +328,7 @@ void ShareBox::prepareCommentField() {
 		} else if (_inner->selected().empty()) {
 			setCloseByOutsideClick(true);
 		}
+		computeStarsCount();
 	}, field->lifetime());
 
 	Ui::SendPendingMoveResizeEvents(_comment);
@@ -355,6 +362,9 @@ void ShareBox::prepare() {
 		if (_topics) {
 			return;
 		}
+		if (_inner->topicGrid) {
+			_inner->topicGrid->finishClose();
+		}
 		const auto &[peer, anchor, chosen] = request;
 		const auto originalTop = scrollTop();
 		_recipientQuery = _select->getQuery();
@@ -376,8 +386,6 @@ void ShareBox::prepare() {
 				}
 			},
 			[=] {
-				_inner->topicGrid = nullptr;
-				_topics->deleteLater();
 				_topics = nullptr;
 				_destinationTitle = QString();
 				_select->setQuery(_recipientQuery);
@@ -466,6 +474,12 @@ void ShareBox::prepare() {
 		}
 	});
 
+	_descriptor.session->changes().peerUpdates(
+		Data::PeerUpdate::Flag::StarsPerMessage
+	) | rpl::on_next([=] {
+		computeStarsCount();
+	}, lifetime());
+
 	Ui::Emoji::SuggestionsController::Init(
 		getDelegate()->outerContainer(),
 		_comment->entity(),
@@ -518,11 +532,13 @@ int ShareBox::contentHeight() const {
 void ShareBox::updateScrollSkips() {
 	setInnerTopSkip(getTopScrollSkip(), true);
 	setInnerBottomSkip(getBottomScrollSkip());
-	if (_topics) {
-		const auto bottom = _topics->community() ? getBottomScrollSkip() : 0;
+	if (const auto grid = _inner ? _inner->topicGrid.data() : nullptr) {
+		const auto bottom = (!_topics || grid->community())
+			? getBottomScrollSkip()
+			: 0;
 		const auto area = rect().adjusted(0, _select->height(), 0, -bottom);
-		_topics->setHeaderHeight(getTopScrollSkip() - _select->height());
-		_topics->setGeometry(area);
+		grid->setHeaderHeight(getTopScrollSkip() - _select->height());
+		grid->setGeometry(area);
 	}
 }
 
@@ -804,7 +820,9 @@ void ShareBox::innerSelectedChanged(
 		bool checked) {
 	if (checked) {
 		addPeerToMultiSelect(thread);
-		_select->clearQuery();
+		if (!_topics || _topics->community()) {
+			_select->clearQuery();
+		}
 	} else {
 		_select->removeItem(thread->peer()->id.value);
 	}
@@ -905,6 +923,8 @@ void ShareBox::copyLink() const {
 }
 
 void ShareBox::selectedChanged() {
+	_submitLifetime.destroy();
+
 	auto hasSelected = _inner->hasSelected();
 	if (_hasSelected != hasSelected) {
 		_hasSelected = hasSelected;
@@ -921,9 +941,13 @@ void ShareBox::computeStarsCount() {
 	for (const auto &thread : _inner->selected()) {
 		perMessage += thread->peer()->starsPerMessageChecked();
 	}
+	if (!perMessage) {
+		_starsToSend = 0;
+		return;
+	}
 	const auto messagesCount = _descriptor.countMessagesCallback
 		? _descriptor.countMessagesCallback(_comment
-			? _comment->entity()->getTextWithTags()
+			? _comment->entity()->getTextWithAppliedMarkdown()
 			: TextWithTags())
 		: 0;
 	_starsToSend = perMessage * messagesCount;
@@ -1492,14 +1516,9 @@ void ShareBox::Inner::paintEvent(QPaintEvent *e) {
 	auto r = e->rect();
 	p.setClipRect(r);
 	p.fillRect(r, _st.bg);
-	auto yFrom = r.y(), yTo = r.y() + r.height();
-	auto rowFrom = yFrom / _rowHeight;
-	auto rowTo = (yTo + _rowHeight - 1) / _rowHeight;
-	auto indexFrom = rowFrom * _columnCount;
-	auto indexTo = rowTo * _columnCount;
+	auto [indexFrom, indexTo] = cellsInside(r);
 	if (topicGrid) {
-		const auto end = std::min(indexTo, displayedChatsCount());
-		for (auto i = indexFrom; i < end; ++i) {
+		for (auto i = indexFrom; i < indexTo; ++i) {
 			p.save();
 			topicGrid->transformParentCell(p, this, cellRect(i));
 			if (const auto chat = getChatAtIndex(i)) {
@@ -1602,13 +1621,41 @@ void ShareBox::Inner::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void ShareBox::Inner::updateUpon(const QPoint &pos) {
+	if (!topicGrid) {
+		_upon = restingIndexAt(pos);
+		return;
+	}
+	_upon = -1;
+	const auto [first, end] = cellsInside(visibleRegion().boundingRect());
+	for (auto i = end; i-- > first;) {
+		const auto resting = topicGrid->parentCellPoint(
+			this,
+			cellRect(i),
+			pos);
+		if (restingIndexAt(resting) == i) {
+			_upon = i;
+			return;
+		}
+	}
+}
+
+std::pair<int, int> ShareBox::Inner::cellsInside(QRect r) const {
+	const auto count = displayedChatsCount();
+	const auto [from, till] = Ui::RowsInRange(
+		r.y(),
+		r.y() + r.height(),
+		_rowHeight,
+		(count + _columnCount - 1) / _columnCount);
+	return { from * _columnCount, std::min(count, till * _columnCount) };
+}
+
+int ShareBox::Inner::restingIndexAt(QPoint pos) const {
 	auto x = pos.x(), y = pos.y();
 	auto row = (y - _rowsTop) / _rowHeight;
 	auto column = int(std::floor((x - _rowsLeft) / _rowWidthReal));
 
 	if (column < 0 || column >= _columnCount) {
-		_upon = -1;
-		return;
+		return -1;
 	}
 
 	auto left = _rowsLeft
@@ -1621,7 +1668,7 @@ void ShareBox::Inner::updateUpon(const QPoint &pos) {
 	if (upon >= displayedChatsCount()) {
 		upon = -1;
 	}
-	_upon = upon;
+	return upon;
 }
 
 void ShareBox::Inner::mousePressEvent(QMouseEvent *e) {
@@ -2073,7 +2120,8 @@ ShareBox::CountMessagesCallback ShareBox::DefaultForwardCountMessages(
 		MessageIdsList msgIds) {
 	return [=](const TextWithTags &comment) {
 		const auto items = history->owner().idsToItems(msgIds);
-		return int(items.size()) + (comment.empty() ? 0 : 1);
+		return int(items.size())
+			+ CountSharedTextParts(&history->session(), comment);
 	};
 }
 
@@ -2083,8 +2131,7 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 		MessageIdsList msgIds,
 		std::optional<TimeId> videoTimestamp) {
 	struct State final {
-		base::flat_set<mtpRequestId> requests;
-		mtpRequestId nextRequestKey = 0;
+		size_t pending = 0;
 		bool failed = false;
 	};
 	const auto state = std::make_shared<State>();
@@ -2094,7 +2141,7 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 			TextWithTags comment,
 			Api::SendOptions options,
 			Data::ForwardOptions forwardOptions) {
-		if (!state->requests.empty()) {
+		if (state->pending) {
 			return; // Share clicked already.
 		}
 		state->failed = false;
@@ -2151,42 +2198,53 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 			&& history->session().premium();
 
 		// AyuGram-changed
-		const auto dismiss = [=]
-		{
+		const auto dismiss = [=] {
 			if (show->valid()) {
 				show->hideLayer();
 			}
 		};
 
+		const auto ayuActions = [&] {
+			auto actions = std::vector<Api::SendAction>();
+			actions.reserve(result.size());
+			for (const auto thread : result) {
+				actions.push_back(
+					Api::SendAction::FromOutsideChat(thread, options));
+			}
+			return actions;
+		};
 		if (AyuForward::isFullAyuForwardNeeded(items.front())) {
-			crl::async([=]{
-				for (const auto thread : result) {
-					AyuForward::forwardMessages(
-					&history->owner().session(),
-					Api::SendAction(thread, options),
-					false,
-					Data::ResolvedForwardDraft(items, forwardOptions));
-				}
-			});
+			AyuForward::forwardMessages(
+				&history->owner().session(),
+				ayuActions(),
+				Data::ResolvedForwardDraft(items, forwardOptions));
 
 			dismiss();
 			return;
 		} else if (AyuForward::isAyuForwardNeeded(items)) {
-			crl::async([=]
-			{
-				for (const auto thread : result) {
-					AyuForward::intelligentForward(
-						&history->owner().session(),
-						Api::SendAction(thread, options),
-						Data::ResolvedForwardDraft(items, forwardOptions));
-				}
-			});
+			AyuForward::intelligentForward(
+				&history->owner().session(),
+				ayuActions(),
+				Data::ResolvedForwardDraft(items, forwardOptions));
 
 			dismiss();
 			return;
 		}
 		// AyuGram-changed
 
+		state->pending = ranges.size() * result.size();
+		const auto finish = [=](bool success) {
+			state->failed |= !success;
+			if (!--state->pending && show->valid()) {
+				show->hideLayer();
+				if (!state->failed) {
+					ShowForwardedMessageToast(
+						show,
+						&history->session(),
+						donePhraseArgs);
+				}
+			}
+		};
 		for (const auto &thread : result) {
 			const auto peer = thread->peer();
 			const auto threadHistory = thread->owningHistory();
@@ -2206,9 +2264,10 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 
 			if (!comment.text.isEmpty()) {
 				auto message = Api::MessageToSend(
-					Api::SendAction(effectiveThread, options));
+					Api::SendAction::FromOutsideChat(
+						effectiveThread,
+						options));
 				message.textWithTags = comment;
-				message.action.clearDraft = false;
 				api.sendMessage(std::move(message));
 			}
 
@@ -2217,39 +2276,18 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 				? nullptr
 				: thread->maybeSublistPeer();
 			const auto fromPeer = history->peer;
-			const auto requestDone = [=](
-					const MTPUpdates &updates,
-					mtpRequestId requestKey) {
-				if (showRecentForwardsToSelf) {
-					ApiWrap::ProcessRecentSelfForwards(
-						&threadHistory->session(),
-						updates,
-						peer->id,
-						history->peer->id);
-				}
-				state->requests.remove(requestKey);
-				if (state->requests.empty()) {
-					if (show->valid()) {
-						show->hideLayer();
-						if (!state->failed) {
-							ShowForwardedMessageToast(
-								show,
-								&history->session(),
-								donePhraseArgs);
-						}
-					}
-				}
-			};
 			const auto requestFail = [=](
 					const MTP::Error &error,
-					mtpRequestId requestKey) {
-				state->failed = true;
+					const MTP::Response &) {
 				const auto type = error.type();
 				if (type.startsWith(
 						u"ALLOW_PAYMENT_REQUIRED_"_q)) {
-					show->showToast(
-						u"Payment requirements changed. "
-						"Please, try again."_q);
+					history->session().api().sendMessageFail(
+						type,
+						peer,
+						0,
+						FullMsgId(),
+						show);
 				} else if (type
 					== u"VOICE_MESSAGES_FORBIDDEN"_q) {
 					show->showToast(
@@ -2258,27 +2296,29 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 							lt_user,
 							peer->name()));
 				}
-				state->requests.remove(requestKey);
-				if (state->requests.empty()) {
-					if (show->valid()) {
-						show->hideLayer();
-					}
-				}
+				finish(false);
 			};
 			for (const auto &range : ranges) {
-				const auto mtpMsgIds = ForwardRangeIds(
-					&history->session(),
-					range);
-				if (mtpMsgIds.isEmpty()) {
-					continue;
-				}
-				const auto msgCount = int(mtpMsgIds.size());
+				const auto msgCount = int(range.items.size());
 				const auto starsPaid = std::min(
 					options.starsApproved,
 					msgCount * peer->starsPerMessageChecked());
 				if (starsPaid) {
 					options.starsApproved -= starsPaid;
 				}
+				const auto item = range.items.front();
+				if (item->isSavedMusicItem()) {
+					auto action = Api::SendAction(effectiveThread, options);
+					action.options.starsApproved = starsPaid;
+					if (sublistPeer) {
+						action.replyTo.monoforumPeerId = sublistPeer->id;
+					}
+					Api::ForwardSavedMusic(action, item, finish);
+					continue;
+				}
+				const auto mtpMsgIds = ForwardRangeIds(
+					&history->session(),
+					range);
 				const auto sendFlags = commonSendFlags
 					| (ShouldSendSilent(peer, options)
 						? Flag::f_silent
@@ -2335,8 +2375,6 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 						MTP_long(starsPaid),
 						Api::SuggestToMTP(options.suggest));
 				};
-				const auto requestKey = ++state->nextRequestKey;
-				state->requests.insert(requestKey);
 				histories.sendPreparedMessage(
 					threadHistory,
 					FullReplyTo{ .topicRootId = topicRootId },
@@ -2344,21 +2382,16 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 					std::move(buildMessage),
 					[=](const MTPUpdates &updates,
 							const MTP::Response &) {
-						requestDone(updates, requestKey);
+						if (showRecentForwardsToSelf) {
+							ApiWrap::ProcessRecentSelfForwards(
+								&threadHistory->session(),
+								updates,
+								peer->id,
+								history->peer->id);
+						}
+						finish(true);
 					},
-					[=](const MTP::Error &error,
-							const MTP::Response &) {
-						requestFail(error, requestKey);
-					});
-			}
-		}
-		if (state->requests.empty()) {
-			if (show->valid()) {
-				show->hideLayer();
-				ShowForwardedMessageToast(
-					show,
-					&history->session(),
-					donePhraseArgs);
+					requestFail);
 			}
 		}
 	};
@@ -2482,6 +2515,7 @@ void FastShareMessage(
 			.captionsCount = ItemsForwardCaptionsCount(items),
 			.show = !hasOnlyForcedForwardedInfo
 				&& canShowRichForwardOptions,
+			.dropNames = base::IsExtendedContextMenuModifierPressed(),
 		},
 		.moneyRestrictionError = ShareMessageMoneyRestrictionError(),
 	};
@@ -2561,7 +2595,9 @@ void FastShareLink(
 		});
 	};
 	auto countMessagesCallback = [=](const TextWithTags &comment) {
-		return 1;
+		return CountSharedTextParts(
+			&show->session(),
+			ShareLinkText(url, comment));
 	};
 	auto submitCallback = [=](
 			std::vector<not_null<::Data::Thread*>> &&result,
@@ -2587,21 +2623,12 @@ void FastShareLink(
 		}
 
 		*sending = true;
-		if (!comment.text.isEmpty()) {
-			comment.text = url + "\n" + comment.text;
-			const auto add = url.size() + 1;
-			for (auto &tag : comment.tags) {
-				tag.offset += add;
-			}
-		} else {
-			comment.text = url;
-		}
+		const auto text = ShareLinkText(url, std::move(comment));
 		auto &api = show->session().api();
 		for (const auto &thread : result) {
 			auto message = Api::MessageToSend(
-				Api::SendAction(thread, options));
-			message.textWithTags = comment;
-			message.action.clearDraft = false;
+				Api::SendAction::FromOutsideChat(thread, options));
+			message.textWithTags = text;
 			api.sendMessage(std::move(message));
 		}
 		if (*box) {
@@ -2631,14 +2658,26 @@ void FastShareLink(
 		anim::type::normal);
 }
 
+TextWithTags ShareLinkText(const QString &link, TextWithTags comment) {
+	if (comment.empty()) {
+		return { link };
+	}
+	comment.text = link + "\n" + comment.text;
+	const auto add = link.size() + 1;
+	for (auto &tag : comment.tags) {
+		tag.offset += add;
+	}
+	return comment;
+}
+
 base::weak_qptr<Ui::BoxContent> FastShareImage(
 		std::shared_ptr<Main::SessionShow> show,
 		QImage image,
 		const QString &caption) {
 	const auto box = std::make_shared<base::weak_qptr<Ui::BoxContent>>();
 	const auto sending = std::make_shared<bool>();
-	const auto countMessages = [](const TextWithTags &comment) {
-		return comment.empty() ? 1 : 2;
+	const auto countMessages = [=](const TextWithTags &comment) {
+		return 1 + CountSharedTextParts(&show->session(), comment);
 	};
 	auto submitCallback = [=](
 			std::vector<not_null<::Data::Thread*>> &&result,
@@ -2666,8 +2705,7 @@ base::weak_qptr<Ui::BoxContent> FastShareImage(
 		*sending = true;
 		auto &api = show->session().api();
 		for (const auto &thread : result) {
-			auto action = Api::SendAction(thread, options);
-			action.clearDraft = false;
+			auto action = Api::SendAction::FromOutsideChat(thread, options);
 			if (!comment.empty()) {
 				auto message = Api::MessageToSend(action);
 				message.textWithTags = comment;

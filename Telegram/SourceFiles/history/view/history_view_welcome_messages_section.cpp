@@ -45,9 +45,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 
+#include <QtGui/QPainter>
+
+// AyuGram includes
 #include "ayu/features/message_shot/message_shot.h"
 
-#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {
@@ -649,7 +651,7 @@ void WelcomeMessagesWidget::edit(not_null<HistoryItem*> item) {
 	const auto hasMediaWithCaption = item->media()
 		&& item->media()->allowsEditCaption();
 	if (sending.text.isEmpty() && !hasMediaWithCaption) {
-		controller()->show(Box<DeleteMessagesBox>(item, false));
+		controller()->show(Box<DeleteMessagesBox>(item));
 		return;
 	}
 	const auto limits = Data::PremiumLimits(&session());

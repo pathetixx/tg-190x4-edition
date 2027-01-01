@@ -6,13 +6,14 @@
 // Copyright @Radolyn, 2026
 #include "ayu/features/message_shot/message_shot_theme_state.h"
 
-#include "lang_auto.h"
-#include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
+#include "ayu/ayu_settings.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
 #include "data/data_session.h"
+#include "data/data_wall_paper.h"
+#include "lang_auto.h"
 #include "main/main_session.h"
 #include "ui/style/style_palette_colorizer.h"
 #include "window/themes/window_theme.h"
@@ -33,6 +34,8 @@ rpl::event_stream<Data::CloudTheme> themeChosenStream;
 rpl::event_stream<style::palette> paletteChosenStream;
 
 std::shared_ptr<style::palette> persistedPalette;
+std::optional<Ui::ChatThemeBackground> chosenBackground;
+std::optional<Ui::ChatThemeBackground> persistedBackground;
 std::unordered_set<uint64> refreshedThemeAccounts;
 
 std::optional<Data::CloudTheme> findCloudThemeById(
@@ -71,6 +74,7 @@ bool tryApplyCloudThemePalette(
 
 	palette->reset();
 	palette->load(preview->instance.palette.save());
+	persistedBackground = themeBackground(preview->instance);
 	setCustomSelected(theme);
 	return true;
 }
@@ -83,22 +87,27 @@ SavedThemeApplyResult tryApplyEmbeddedThemePalette(
 		return SavedThemeApplyResult::Failed;
 	}
 
-	const auto type = static_cast<Window::Theme::EmbeddedType>(shot.embeddedThemeType());
+	const auto type = static_cast<Window::Theme::EmbeddedType>(
+		shot.embeddedThemeType());
 	const auto themes = Window::Theme::EmbeddedThemes();
-	const auto it = ranges::find(themes, type, &Window::Theme::EmbeddedScheme::type);
+	const auto it = ranges::find(
+		themes,
+		type,
+		&Window::Theme::EmbeddedScheme::type);
 	if (it == themes.end()) {
 		return SavedThemeApplyResult::Failed;
 	}
 
 	const auto accentRgb = shot.embeddedThemeAccentColor();
 	if (it->path.isEmpty() && type == Window::Theme::EmbeddedType::Default) {
-		style::palette embeddedPalette;
+		auto embeddedPalette = style::palette();
 		const auto accent = (accentRgb != 0)
 			? std::optional<QColor>(QColor::fromRgb(accentRgb))
 			: std::nullopt;
 		Window::Theme::PreparePaletteCallback(false, accent)(embeddedPalette);
 		palette->reset();
 		palette->load(embeddedPalette.save());
+		persistedBackground = defaultThemeBackground();
 		setDefaultSelected(type);
 		if (accent) {
 			setDefaultSelectedColor(*accent);
@@ -113,12 +122,18 @@ SavedThemeApplyResult tryApplyEmbeddedThemePalette(
 		const auto color = QColor::fromRgb(accentRgb);
 		const auto colorizer = Window::Theme::ColorizerFrom(*it, color);
 		auto instance = Window::Theme::Instance();
-		if (!Window::Theme::LoadFromFile(it->path, &instance, nullptr, nullptr, colorizer)) {
+		if (!Window::Theme::LoadFromFile(
+				it->path,
+				&instance,
+				nullptr,
+				nullptr,
+				colorizer)) {
 			return SavedThemeApplyResult::Failed;
 		}
 
 		palette->reset();
 		palette->load(instance.palette.save());
+		persistedBackground = themeBackground(instance);
 		setDefaultSelected(type);
 		setDefaultSelectedColor(color);
 		if (onApplied) {
@@ -127,7 +142,7 @@ SavedThemeApplyResult tryApplyEmbeddedThemePalette(
 		return SavedThemeApplyResult::AppliedSync;
 	}
 
-	const Data::CloudTheme cloud;
+	const auto cloud = Data::CloudTheme();
 	const auto preview = Window::Theme::PreviewFromFile(
 		QByteArray(),
 		it->path,
@@ -138,6 +153,7 @@ SavedThemeApplyResult tryApplyEmbeddedThemePalette(
 
 	palette->reset();
 	palette->load(preview->instance.palette.save());
+	persistedBackground = themeBackground(preview->instance);
 	setDefaultSelected(type);
 	if (onApplied) {
 		onApplied();
@@ -178,6 +194,7 @@ void applyCloudThemeAsync(
 
 		palette->reset();
 		palette->load(preview->instance.palette.save());
+		persistedBackground = themeBackground(preview->instance);
 		setCustomSelected(theme);
 		if (onApplied) {
 			onApplied();
@@ -197,7 +214,7 @@ void applyCloudThemeAsync(
 	}, controller->lifetime());
 }
 
-}
+} // namespace
 
 void setDefaultSelected(const Window::Theme::EmbeddedType type) {
 	resetCustomSelected();
@@ -261,8 +278,55 @@ rpl::producer<style::palette> paletteChosen() {
 	return paletteChosenStream.events();
 }
 
+std::optional<Ui::ChatThemeBackground> themeBackground(
+		const Window::Theme::Instance &instance) {
+	if (instance.background.isNull()) {
+		return std::nullopt;
+	}
+	auto image = instance.background.convertToFormat(
+		QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(style::DevicePixelRatio());
+	return Ui::ChatThemeBackground{
+		.prepared = image,
+		.preparedForTiled = Ui::PrepareImageForTiled(image),
+		.colorForFill = Ui::CalculateImageMonoColor(image),
+		.tile = instance.tiled,
+	};
+}
+
+Ui::ChatThemeBackground defaultThemeBackground() {
+	const auto paper = Data::DefaultWallPaper();
+	return Ui::PrepareBackgroundImage({
+		.path = u":/gui/art/background.tgv"_q,
+		.gzipSvg = true,
+		.colors = paper.backgroundColors(),
+		.isPattern = true,
+		.patternOpacity = paper.patternOpacity(),
+		.generateGradient = true,
+		.gradientRotation = paper.gradientRotation(),
+	});
+}
+
+void setChosenBackground(std::optional<Ui::ChatThemeBackground> background) {
+	chosenBackground = std::move(background);
+}
+
+void setPersistedBackground(
+		std::optional<Ui::ChatThemeBackground> background) {
+	persistedBackground = std::move(background);
+}
+
+void persistChosenBackground() {
+	persistedBackground = chosenBackground;
+}
+
+std::optional<Ui::ChatThemeBackground> getPersistedBackground() {
+	return persistedBackground;
+}
+
 void ensureChatThemesRefreshed() {
-	const auto accountId = AyuSettings::getInstance().messageShotSettings().cloudThemeAccountId();
+	const auto &shot = AyuSettings::getInstance().messageShotSettings();
+	const auto accountId = shot.cloudThemeAccountId();
 	if (!accountId) {
 		return;
 	}
@@ -302,7 +366,8 @@ QString resolveThemeName() {
 		return shot.cloudThemeTitle();
 	}
 	if (shot.embeddedThemeType() != -1) {
-		const auto type = static_cast<Window::Theme::EmbeddedType>(shot.embeddedThemeType());
+		const auto type = static_cast<Window::Theme::EmbeddedType>(
+			shot.embeddedThemeType());
 		return embeddedThemeDisplayName(type);
 	}
 	return tr::ayu_MessageShotThemeDefault(tr::now);
@@ -322,7 +387,10 @@ SavedThemeApplyResult applySavedThemePalette(
 	const auto &shot = AyuSettings::getInstance().messageShotSettings();
 
 	if (shot.embeddedThemeType() != -1) {
-		return tryApplyEmbeddedThemePalette(shot, std::move(palette), std::move(onApplied));
+		return tryApplyEmbeddedThemePalette(
+			shot,
+			std::move(palette),
+			std::move(onApplied));
 	}
 
 	if (shot.cloudThemeId() == 0) {
@@ -343,7 +411,7 @@ SavedThemeApplyResult applySavedThemePalette(
 		}
 	}
 
-	Data::CloudTheme saved;
+	auto saved = Data::CloudTheme();
 	saved.id = shot.cloudThemeId();
 	saved.accessHash = shot.cloudThemeAccessHash();
 	saved.documentId = shot.cloudThemeDocumentId();
@@ -377,7 +445,6 @@ void subscribeToCloudThemeLoad(
 	}
 
 	const auto id = shot.cloudThemeId();
-	const auto weak = base::make_weak(controller);
 	const auto tryApplyFromTheme = [=](const Data::CloudTheme &theme) {
 		applyCloudThemeAsync(controller, session, theme, palette, onApplied);
 	};
@@ -387,22 +454,16 @@ void subscribeToCloudThemeLoad(
 		return;
 	}
 
-	const auto found = std::make_shared<bool>(false);
-	const auto tryFind = [=] {
-		if (*found || !weak) {
-			return;
-		}
-
+	rpl::merge(
+		session->data().cloudThemes().chatThemesUpdated(),
+		session->data().cloudThemes().updated()
+	) | rpl::filter([=] {
+		return findCloudThemeById(session, id).has_value();
+	}) | rpl::take(1) | rpl::on_next([=] {
 		if (const auto theme = findCloudThemeById(session, id)) {
-			*found = true;
 			tryApplyFromTheme(*theme);
 		}
-	};
-
-	session->data().cloudThemes().chatThemesUpdated(
-	) | rpl::on_next(tryFind, controller->lifetime());
-	session->data().cloudThemes().updated(
-	) | rpl::on_next(tryFind, controller->lifetime());
+	}, controller->lifetime());
 }
 
-}
+} // namespace AyuFeatures::MessageShot

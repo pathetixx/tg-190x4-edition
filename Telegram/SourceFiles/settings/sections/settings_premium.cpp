@@ -69,10 +69,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_settings_premium.h"
 #include "styles/style_widgets.h"
 
+#include <QtGui/QPainter>
+
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 
-#include <QtGui/QPainter>
 
 namespace Settings {
 namespace {

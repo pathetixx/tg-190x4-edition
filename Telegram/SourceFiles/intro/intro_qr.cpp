@@ -222,9 +222,12 @@ QrWidget::QrWidget(
 	}, lifetime());
 
 	setupControls();
-	account->mtp().mainDcIdValue(
-	) | rpl::on_next([=] {
-		api().request(base::take(_requestId)).cancel();
+	account->mtpMainSessionValue(
+	) | rpl::on_next([=](not_null<MTP::Instance*> instance) {
+		cancelled();
+		if (&api().instance() != instance) {
+			apiClear();
+		}
 		refreshCode();
 	}, lifetime());
 
@@ -403,13 +406,14 @@ void QrWidget::setupPasskeyLink() {
 		const auto attempt = [=](
 				const ::Data::Passkey::LoginData &loginData) {
 			const auto initialDc = _passkeyLoginDc;
-			Platform::WebAuthn::Login(loginData, crl::guard(this, [=](
-					Platform::WebAuthn::LoginResult result) {
+			auto doneNative = [=](Platform::WebAuthn::LoginResult result) {
 				if (result.userHandle.isEmpty()) {
 					using Error = Platform::WebAuthn::Error;
 					if (result.error == Error::UnsignedBuild) {
 						showError(
 							tr::lng_settings_passkeys_unsigned_error());
+					} else if (result.error == Error::Native) {
+						showError(tr::lng_passkey_error_login());
 					}
 					return;
 				}
@@ -426,7 +430,11 @@ void QrWidget::setupPasskeyLink() {
 							showError(rpl::single(error));
 						}
 					});
-			}));
+			};
+			Platform::WebAuthn::Login(
+				this,
+				loginData,
+				crl::guard(this, std::move(doneNative)));
 		};
 		if (_passkeyLoginData
 			&& (crl::now() - _passkeyLoginTime

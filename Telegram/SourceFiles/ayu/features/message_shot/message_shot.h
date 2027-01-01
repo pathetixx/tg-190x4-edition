@@ -13,6 +13,10 @@
 
 class HistoryInner;
 
+namespace MessageHistory {
+class InnerWidget;
+} // namespace MessageHistory
+
 namespace AyuFeatures::MessageShot {
 
 struct ShotConfig
@@ -40,11 +44,28 @@ bool isChoosingTheme();
 bool setChoosingTheme(bool val);
 
 // util
+[[nodiscard]] std::shared_ptr<Ui::ChatStyle> makeWindowChatStyle(
+	not_null<Window::SessionController*> controller);
 QColor makeDefaultBackgroundColor();
+[[nodiscard]] QImage renderBackground(
+	not_null<Window::SessionController*> controller,
+	QSize size);
 
-void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage&,bool)>& callback);
+void Make(
+	not_null<QWidget*> box,
+	const ShotConfig &config,
+	const Fn<void(QImage&, bool)> &callback);
 
-void Wrapper(not_null<HistoryView::ListWidget*> widget, Fn<void()> clearSelected);
-void Wrapper(not_null<HistoryInner*> widget, Fn<void()> clearSelected);
+void Wrapper(
+	not_null<HistoryView::ListWidget*> widget,
+	Fn<void()> clearSelected);
+void Wrapper(
+	not_null<HistoryInner*> widget,
+	not_null<Window::SessionController*> controller,
+	Fn<void()> clearSelected);
+void Wrapper(
+	not_null<MessageHistory::InnerWidget*> widget,
+	not_null<Window::SessionController*> controller,
+	Fn<void()> clearSelected);
 
-}
+} // namespace AyuFeatures::MessageShot

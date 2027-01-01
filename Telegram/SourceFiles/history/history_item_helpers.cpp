@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_helpers.h"
 
 #include "api/api_reactions_notify_settings.h"
+#include "api/api_sending.h"
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
@@ -34,10 +35,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_stories.h"
 #include "data/data_user.h"
+#include "history/view/controls/compose_controls_common.h"
 #include "history/view/controls/history_view_suggest_options.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
+#include "history/history_paid_send.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
@@ -51,8 +54,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/emoji_stake_box.h" // InsufficientTonBox
+#include "ui/chat/attach/attach_prepare.h"
 #include "ui/controls/ton_common.h"
 #include "ui/text/format_values.h"
+#include "ui/text/text_options.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/item_text_options.h"
@@ -60,11 +65,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_layers.h"
+
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
 
-#include "styles/style_layers.h"
 
 namespace {
 
@@ -79,6 +85,72 @@ bool PeerCallKnown(not_null<PeerData*> peer) {
 	return true;
 }
 
+void SendDisplacedVoice(
+		not_null<SendPaymentHelper*> payment,
+		std::shared_ptr<Main::SessionShow> show,
+		const HistoryView::Controls::VoiceToSend &data,
+		Api::SendAction action,
+		int messagesCount,
+		PaidConfirmStyles styles,
+		int starsApproved) {
+	if ((data.outdated && data.outdated())
+		|| !CanSendVoiceTo(action, data.video)) {
+		return;
+	}
+	action.options.starsApproved = starsApproved;
+	const auto checked = payment->check(
+		show,
+		action.history->peer,
+		action.options,
+		messagesCount,
+		nullptr,
+		styles,
+		PrepareDisplacedVoiceSend(
+			payment,
+			show,
+			data,
+			action,
+			messagesCount,
+			styles));
+	if (!checked) {
+		return;
+	}
+	action.options.skipComposerCleanup = true;
+	action.history->session().api().sendVoiceMessage(
+		data.bytes,
+		data.waveform,
+		data.duration,
+		data.video,
+		data.videoSource,
+		data.transcription,
+		action);
+}
+
+[[nodiscard]] int CountTextParts(
+		not_null<Main::Session*> session,
+		const TextWithTags &text,
+		int32 prepareFlags,
+		bool trimAtCuts) {
+	auto result = 0;
+	auto sending = TextWithEntities();
+	auto left = TextWithEntities{
+		text.text,
+		TextUtilities::ConvertTextTagsToEntities(text.tags)
+	};
+	const auto messageLengthLimit = Data::PremiumLimits(
+		session
+	).messageLengthCurrent();
+	TextUtilities::PrepareForSending(left, prepareFlags);
+
+	while (TextUtilities::CutPart(sending, left, messageLengthLimit)) {
+		if (trimAtCuts) {
+			TextUtilities::Trim(left);
+		}
+		++result;
+	}
+	return result;
+}
+
 } // namespace
 
 int ComputeSendingMessagesCount(
@@ -88,29 +160,30 @@ int ComputeSendingMessagesCount(
 	if (request.richMessage) {
 		++result;
 	} else if (request.text && !request.text->empty()) {
-		auto sending = TextWithEntities();
-		auto left = TextWithEntities{
-			request.text->text,
-			TextUtilities::ConvertTextTagsToEntities(request.text->tags)
-		};
-		auto prepareFlags = Ui::ItemTextOptions(
+		const auto prepareFlags = Ui::ItemTextOptions(
 			history,
 			history->session().user()).flags;
-		const auto messageLengthLimit = Data::PremiumLimits(
-			&history->session()
-		).messageLengthCurrent();
-		TextUtilities::PrepareForSending(left, prepareFlags);
-
-		while (TextUtilities::CutPart(sending, left, messageLengthLimit)) {
-			++result;
-		}
-		if (!result) {
-			++result;
-		}
+		result = std::max(
+			CountTextParts(
+				&history->session(),
+				*request.text,
+				prepareFlags,
+				false),
+			1);
 	}
 	return result
 		+ (request.story ? 1 : 0)
 		+ (request.forward ? int(request.forward->size()) : 0);
+}
+
+int CountSharedTextParts(
+		not_null<Main::Session*> session,
+		const TextWithTags &text) {
+	return CountTextParts(
+		session,
+		text,
+		Ui::ItemTextBotDefaultOptions().flags,
+		true);
 }
 
 Data::SendError GetErrorForSending(
@@ -451,14 +524,16 @@ bool SendPaymentHelper::check(
 		Api::SendOptions options,
 		int messagesCount,
 		Fn<void(int)> resend,
-		PaidConfirmStyles styles) {
+		PaidConfirmStyles styles,
+		Fn<void(int)> resendDisplaced) {
 	return check(
 		navigation->uiShow(),
 		peer,
 		options,
 		messagesCount,
 		std::move(resend),
-		styles);
+		styles,
+		std::move(resendDisplaced));
 }
 
 bool SendPaymentHelper::check(
@@ -467,8 +542,14 @@ bool SendPaymentHelper::check(
 		Api::SendOptions options,
 		int messagesCount,
 		Fn<void(int)> resend,
-		PaidConfirmStyles styles) {
-	clear();
+		PaidConfirmStyles styles,
+		Fn<void(int)> resendDisplaced) {
+	const auto retained = !resend;
+	if (retained) {
+		resend = std::move(resendDisplaced);
+	} else {
+		clearRetry();
+	}
 
 	const auto admin = peer->amMonoforumAdmin();
 	const auto suggest = options.suggest;
@@ -482,7 +563,15 @@ bool SendPaymentHelper::check(
 	const auto details = ComputePaymentDetails(peer, messagesCount);
 	const auto suggestDetails = SuggestPaymentDataReady(peer, suggest);
 	if (!details || !suggestDetails) {
-		_resend = [=] { resend(starsApproved); };
+		if (retained) {
+			_displaced.push_back([=] { resend(starsApproved); });
+		} else {
+			_resend = [=] { resend(starsApproved); };
+			if (resendDisplaced) {
+				_resendDisplaced = [=] { resendDisplaced(starsApproved); };
+			}
+		}
+		auto &lifetime = retained ? displacedLifetime() : _lifetime;
 
 		if ((!details || !suggest.ton)
 			&& !peer->session().credits().loaded()) {
@@ -490,10 +579,8 @@ bool SendPaymentHelper::check(
 			) | rpl::filter(
 				rpl::mappers::_1
 			) | rpl::take(1) | rpl::on_next([=] {
-				if (const auto callback = base::take(_resend)) {
-					callback();
-				}
-			}, _lifetime);
+				resendWaiting();
+			}, lifetime);
 		}
 
 		if ((!suggestDetails && suggest.ton)
@@ -502,26 +589,32 @@ bool SendPaymentHelper::check(
 			) | rpl::filter(
 				rpl::mappers::_1
 			) | rpl::take(1) | rpl::on_next([=] {
-				if (const auto callback = base::take(_resend)) {
-					callback();
-				}
-			}, _lifetime);
+				resendWaiting();
+			}, lifetime);
 		}
 
 		peer->session().changes().peerUpdates(
 			peer,
 			Data::PeerUpdate::Flag::FullInfo
 		) | rpl::on_next([=] {
-			if (const auto callback = base::take(_resend)) {
-				callback();
-			}
-		}, _lifetime);
+			resendWaiting();
+		}, lifetime);
 
 		return false;
 	} else if (const auto stars = details->stars; stars > starsApproved) {
-		ShowSendPaidConfirm(show, peer, *details, [=] {
-			resend(stars);
-		}, styles, checkSuggestPriceStars);
+		const auto send = [=] { resend(stars); };
+		const auto confirm = HistoryView::WithPaidSendUndo(
+			peer,
+			options,
+			*details,
+			send);
+		ShowSendPaidConfirm(
+			show,
+			peer,
+			*details,
+			confirm,
+			styles,
+			checkSuggestPriceStars);
 		return false;
 	} else if (checkSuggestPriceStars
 		&& (CreditsAmount(details->stars + checkSuggestPriceStars)
@@ -558,6 +651,90 @@ bool SendPaymentHelper::check(
 void SendPaymentHelper::clear() {
 	_lifetime.destroy();
 	_resend = nullptr;
+	_resendDisplaced = nullptr;
+	_displaced.clear();
+	_displacedLifetime = nullptr;
+}
+
+void SendPaymentHelper::clearRetry() {
+	if (_resendDisplaced) {
+		_displaced.push_back(base::take(_resendDisplaced));
+		displacedLifetime().add(std::move(_lifetime));
+	}
+	_lifetime.destroy();
+	_resend = nullptr;
+}
+
+void SendPaymentHelper::resendWaiting() {
+	_lifetime.destroy();
+	_resendDisplaced = nullptr;
+	const auto resend = base::take(_resend);
+	if (_displaced.empty()) {
+		if (resend) {
+			resend();
+		}
+		return;
+	}
+	_displacedLifetime->destroy();
+	const auto displaced = base::take(_displaced);
+	const auto alive = std::weak_ptr<rpl::lifetime>(_displacedLifetime);
+	for (const auto &callback : displaced) {
+		callback();
+		if (alive.expired()) {
+			return;
+		}
+	}
+	if (resend) {
+		resend();
+	}
+}
+
+rpl::lifetime &SendPaymentHelper::displacedLifetime() {
+	if (!_displacedLifetime) {
+		_displacedLifetime = std::make_shared<rpl::lifetime>();
+	}
+	return *_displacedLifetime;
+}
+
+bool CanSendVoiceTo(const Api::SendAction &action, bool video) {
+	const auto history = action.history;
+	const auto replyTo = action.replyTo.messageId
+		? history->owner().message(action.replyTo.messageId)
+		: nullptr;
+	const auto topicRootId = action.replyTo.topicRootId
+		? action.replyTo.topicRootId
+		: replyTo
+		? replyTo->topicRootId()
+		: Data::ForumTopic::kGeneralId;
+	const auto topic = history->peer->forumTopicFor(topicRootId);
+	const auto right = video
+		? ChatRestriction::SendVideoMessages
+		: ChatRestriction::SendVoiceMessages;
+	return topic
+		? Data::CanSend(topic, right)
+		: Data::CanSend(history->peer, right);
+}
+
+Fn<void(int)> PrepareDisplacedVoiceSend(
+		not_null<SendPaymentHelper*> payment,
+		std::shared_ptr<Main::SessionShow> show,
+		const HistoryView::Controls::VoiceToSend &data,
+		const Api::SendAction &action,
+		int messagesCount,
+		PaidConfirmStyles styles) {
+	if (!data.preview.null()) {
+		return nullptr;
+	}
+	return [=](int starsApproved) {
+		SendDisplacedVoice(
+			payment,
+			show,
+			data,
+			action,
+			messagesCount,
+			styles,
+			starsApproved);
+	};
 }
 
 void RequestDependentMessageItem(
@@ -636,7 +813,7 @@ bool ShouldSendSilent(
 		const Api::SendOptions &options) {
 	const auto &ghost = AyuSettings::ghost(&peer->session());
 	if (ghost.shouldSendWithoutSound()) {
-		return options.silent.value_or(true);
+		return !options.sendSilent();
 	}
 
 	return options.sendSilent()
@@ -679,19 +856,31 @@ bool IsAnchoredEphemeral(not_null<const HistoryItem*> item) {
 	return session.ephemeralMessages().anchored(item);
 }
 
+bool CanReplyToItem(not_null<const HistoryItem*> item) {
+	return item->isRegular()
+		? !IsAnchoredEphemeral(item)
+		: CanReplyToEphemeral(item);
+}
+
 std::vector<ForwardRange> CollectForwardRanges(
 		const std::vector<not_null<HistoryItem*>> &items) {
 	auto ordered = items;
 	ranges::sort(ordered, ranges::less(), &HistoryItem::position);
 	auto result = std::vector<ForwardRange>();
 	for (const auto &item : ordered) {
+		if (item->isSavedMusicItem()) {
+			result.push_back({ .items = { item } });
+			continue;
+		}
 		const auto fromEphemeral = item->isEphemeral();
 		if (fromEphemeral
-			&& !item->history()->session().ephemeralMessages().lookupId(
-				item)) {
+				? !item->history()->session().ephemeralMessages().lookupId(
+					item)
+				: !IsServerMsgId(item->id)) {
 			continue;
 		}
 		if (result.empty()
+			|| result.back().items.front()->isSavedMusicItem()
 			|| result.back().fromEphemeral != fromEphemeral) {
 			result.push_back({ .fromEphemeral = fromEphemeral });
 		}
@@ -706,6 +895,7 @@ QVector<MTPint> ForwardRangeIds(
 	auto result = QVector<MTPint>();
 	result.reserve(int(range.items.size()));
 	for (const auto &item : range.items) {
+		Expects(range.fromEphemeral || IsServerMsgId(item->id));
 		result.push_back(range.fromEphemeral
 			? MTP_int(session->ephemeralMessages().lookupId(item))
 			: MTP_int(item->id));
@@ -725,13 +915,57 @@ bool ShowEphemeralReplyTextOnlyError(
 	return true;
 }
 
-void StripEphemeralReply(
-		not_null<Main::Session*> session,
-		FullReplyTo &replyTo) {
-	const auto item = session->data().message(replyTo.messageId);
-	if (item && item->isEphemeral()) {
-		replyTo.messageId = FullMsgId();
+void StripEphemeralReply(Api::SendAction &action) {
+	auto &replyTo = action.replyTo;
+	const auto history = action.history;
+	const auto item = history->owner().message(replyTo.messageId);
+	if (!item || (!item->isEphemeral() && !IsAnchoredEphemeral(item))) {
+		return;
 	}
+	const auto itemRootId = (history->isForum()
+		&& item->history() == history
+		&& item->topicRootId() != Data::ForumTopic::kGeneralId)
+		? item->topicRootId()
+		: MsgId();
+	const auto rootId = replyTo.topicRootId
+		? replyTo.topicRootId
+		: itemRootId;
+	replyTo = {
+		.messageId = (rootId
+			? FullMsgId(history->peer->id, rootId)
+			: FullMsgId()),
+		.topicRootId = replyTo.topicRootId,
+		.monoforumPeerId = replyTo.monoforumPeerId,
+	};
+}
+
+bool CanRetryPaidMedia(
+		not_null<Main::Session*> session,
+		const FullReplyTo &original,
+		const FullReplyTo &current) {
+	return (current == original)
+		&& !session->ephemeralMessages().isEphemeralBotReply(
+			original.messageId);
+}
+
+bool IsEphemeralCommandFileCaption(
+		not_null<History*> history,
+		const TextWithTags &caption) {
+	return !caption.text.isEmpty()
+		&& history->session().ephemeralMessages().hasEphemeralCommand(
+			history->peer,
+			Api::PrepareConfirmedFileCaption(history, caption).text);
+}
+
+bool IsEphemeralCommandFile(
+		not_null<History*> history,
+		const Ui::PreparedBundle &bundle,
+		const Api::SendOptions &options) {
+	return (bundle.totalCount == 1)
+		&& !options.scheduled
+		&& IsEphemeralCommandFileCaption(
+			history,
+			bundle.groups.front().list.files.front().caption);
 }
 
 void ConfirmDeleteSelectedEphemeral(
@@ -988,7 +1222,9 @@ MessageFlags FlagsFromMTP(
 			? Flag::IsOrWasScheduled
 			: Flag())
 		| ((flags & MTP::f_views) ? Flag::HasViews : Flag())
-		| ((flags & MTP::f_noforwards) ? Flag::AyuNoForwards : Flag())
+		// AyuGram: removed
+		// | ((flags & MTP::f_noforwards) ? Flag::NoForwards : Flag())
+		| (flags & MTP::f_noforwards ? Flag::AyuNoForwards : Flag())
 		| ((flags & MTP::f_invert_media) ? Flag::InvertMedia : Flag())
 		| ((flags & MTP::f_video_processing_pending)
 			? Flag::EstimatedDate
@@ -1042,10 +1278,13 @@ MTPMessageReplyHeader NewMessageReplyHeader(const Api::SendAction &action) {
 		const auto replyToTop = LookupReplyToTop(action.history, replyTo);
 		const auto topicPost = replyTo.topicRootId
 			&& (replyTo.topicRootId != Data::ForumTopic::kGeneralId);
+		const auto quoteNormalized = reverseLocalPremiumEmoji(
+			replyTo.quote,
+			action.history,
+			true);
 		const auto rich = replyTo.messageId
 			? replyTo.richQuote.get()
 			: nullptr;
-		const auto quoteNormalized = reverseLocalPremiumEmoji(replyTo.quote, action.history, true);
 		auto quoteEntities = rich
 			? MTPVector<MTPMessageEntity>()
 			: Api::EntitiesToMTP(
@@ -1478,7 +1717,8 @@ bool CanHoldItemNotification(not_null<const HistoryItem*> item) {
 [[nodiscard]] TextWithEntities UnsupportedMessageText() {
 	const auto siteLink = u"https://github.com/pathetixx/tg-190x4-edition/releases"_q;
 	auto result = TextWithEntities{
-		tr::lng_message_unsupported(tr::now, lt_link, siteLink).replace("Telegram", "TG 190x4")
+		tr::lng_message_unsupported(tr::now, lt_link, siteLink)
+			.replace(u"Telegram"_q, u"TG 190x4"_q)
 	};
 	TextUtilities::ParseEntities(result, Ui::ItemTextNoMonoOptions().flags);
 	result.entities.push_front(

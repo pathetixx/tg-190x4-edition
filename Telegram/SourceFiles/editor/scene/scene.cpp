@@ -482,6 +482,7 @@ void Scene::videoClipChanged(not_null<NumberedItem*> item) {
 }
 
 void Scene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
+	const auto allowDot = !_audioSelected && selectedItems().empty();
 	setAudioSelected(false);
 	if (_shapeTool.pending) {
 		if (event->button() == Qt::LeftButton) {
@@ -515,7 +516,7 @@ void Scene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
 		return;
 	}
 	_canvas->setZValue(*_lastZ);
-	_canvas->handleMousePressEvent(event);
+	_canvas->handleMousePressEvent(event, allowDot);
 }
 
 void Scene::setCanvasRect(const QRectF &rect) {
@@ -1005,7 +1006,7 @@ bool Scene::hasSoundResult() const {
 		const auto clip = item->videoClip();
 		if (clip
 			&& item->isNormalStatus()
-			&& clip->animated()
+			&& item->asAnimated()->animated()
 			&& clip->sounding()) {
 			return true;
 		}

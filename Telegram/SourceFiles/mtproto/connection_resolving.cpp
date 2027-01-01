@@ -24,7 +24,10 @@ ResolvingConnection::ResolvingConnection(
 	ConnectionPointer &&child)
 : AbstractConnection(thread, proxy)
 , _instance(instance)
-, _timeoutTimer([=] { handleError(kErrorCodeOther); }) {
+, _timeoutTimer([=] {
+	timedOut();
+	handleError(kErrorCodeOther);
+}) {
 	setChild(std::move(child));
 	if (proxy.resolvedExpireAt < crl::now()) {
 		const auto host = proxy.host;
@@ -48,7 +51,9 @@ ConnectionPointer ResolvingConnection::clone(const ProxyData &proxy) {
 }
 
 void ResolvingConnection::setChild(ConnectionPointer &&child) {
+	QMutexLocker lock(&_childMutex);
 	_child = std::move(child);
+	lock.unlock();
 	connect(
 		_child,
 		&AbstractConnection::receivedData,
@@ -59,6 +64,11 @@ void ResolvingConnection::setChild(ConnectionPointer &&child) {
 		&AbstractConnection::receivedSome,
 		this,
 		&ResolvingConnection::receivedSome);
+	connect(
+		_child,
+		&AbstractConnection::syncTimeRequest,
+		this,
+		&ResolvingConnection::syncTimeRequest);
 	connect(
 		_child,
 		&AbstractConnection::error,
@@ -73,6 +83,7 @@ void ResolvingConnection::setChild(ConnectionPointer &&child) {
 		this,
 		&ResolvingConnection::handleDisconnected);
 	if (_protocolDcId) {
+		_child->setCheckForKeyCreation(_checkForKeyCreation);
 		_child->connectToServer(
 			_address,
 			_port,
@@ -87,7 +98,13 @@ void ResolvingConnection::domainResolved(
 		const QString &host,
 		const QStringList &ips,
 		qint64 expireAt) {
-	if (host != _proxy.host || !_child) {
+	if (host != _proxy.host || !_child || _connected) {
+		return;
+	} else if (ips.isEmpty()) {
+		_lookupFailed = true;
+		if (_childError && _proxy.resolvedIPs.empty()) {
+			emitError(_childError);
+		}
 		return;
 	}
 	_proxy.resolvedExpireAt = expireAt;
@@ -129,19 +146,27 @@ bool ResolvingConnection::refreshChild() {
 
 void ResolvingConnection::emitError(int errorCode) {
 	_ipIndex = -1;
+	QMutexLocker lock(&_childMutex);
 	_child = nullptr;
+	lock.unlock();
 	error(errorCode);
 }
 
 void ResolvingConnection::handleError(int errorCode) {
+	if (errorCode == -429) {
+		floodReceived();
+	}
 	if (_connected) {
 		emitError(errorCode);
 	} else if (!_proxy.resolvedIPs.empty()) {
 		if (!refreshChild()) {
 			emitError(errorCode);
 		}
-	} else {
+	} else if (_lookupFailed) {
+		emitError(errorCode);
+	} else if (!_childError) {
 		// Wait for the domain to be resolved.
+		_childError = errorCode;
 	}
 }
 
@@ -174,6 +199,7 @@ void ResolvingConnection::handleConnected() {
 			instance->setGoodProxyDomain(host, good);
 		});
 	}
+	_checkAnswer = _child->takeCheckAnswer();
 	connected();
 }
 
@@ -218,6 +244,7 @@ void ResolvingConnection::connectToServer(
 	_port = port;
 	_protocolSecret = protocolSecret;
 	_protocolDcId = protocolDcId;
+	_child->setCheckForKeyCreation(_checkForKeyCreation);
 	_child->connectToServer(
 		address,
 		port,
@@ -226,8 +253,22 @@ void ResolvingConnection::connectToServer(
 	CONNECTION_LOG_INFO("Resolving connected a child: " + _child->debugId());
 }
 
+void ResolvingConnection::timedOut() {
+	if (_child) {
+		_child->timedOut();
+	}
+}
+
 bool ResolvingConnection::isConnected() const {
 	return _child ? _child->isConnected() : false;
+}
+
+bool ResolvingConnection::usingHttpWait() {
+	return _child ? _child->usingHttpWait() : false;
+}
+
+bool ResolvingConnection::needHttpWait() {
+	return _child ? _child->needHttpWait() : false;
 }
 
 int32 ResolvingConnection::debugState() const {
@@ -235,6 +276,7 @@ int32 ResolvingConnection::debugState() const {
 }
 
 QString ResolvingConnection::transport() const {
+	QMutexLocker lock(&_childMutex);
 	return _child ? _child->transport() : QString();
 }
 

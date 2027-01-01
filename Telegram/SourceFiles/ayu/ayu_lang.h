@@ -6,11 +6,12 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
+#include "rpl/lifetime.h"
+
 #include <QtNetwork/QNetworkReply>
 #include <QtXml/QDomDocument>
 
-class AyuLanguage : public QObject
-{
+class AyuLanguage : public QObject {
 	Q_OBJECT
 	Q_DISABLE_COPY(AyuLanguage)
 
@@ -20,25 +21,24 @@ public:
 	static AyuLanguage *instance;
 
 	void fetchLanguage(const QString &id, const QString &baseId);
-	bool applyBundledLanguage(const QString &id, const QString &baseId);
-	void applyLanguageJson(QJsonDocument doc);
-
-public Q_SLOTS:
-	void fetchFinished();
-	void fetchError(QNetworkReply::NetworkError e);
+	void applyLanguageJson(const QJsonDocument &doc);
 
 private:
 	AyuLanguage();
 	~AyuLanguage() override = default;
 
+	void reloadLanguage();
+	[[nodiscard]] bool loadBundledLanguage(const QString &langId);
+	void fetchFinished(not_null<QNetworkReply*> reply);
 	void loadCachedLanguage();
-	bool loadBundledLanguage(const QString &langId);
 	void saveCachedLanguage(const QByteArray &json, const QString &langId);
 	[[nodiscard]] QString getCacheDir() const;
 	[[nodiscard]] QString getCachePath(const QString &langId) const;
 
-	QNetworkAccessManager networkManager;
+	QNetworkAccessManager _networkManager;
 	QNetworkReply *_chkReply = nullptr;
-	bool needFallback = false;
+	bool _needFallback = false;
 	QString _currentLangId;
+	rpl::lifetime _lifetime;
+
 };

@@ -178,7 +178,7 @@ Widget::Widget(
 		}, lifetime());
 	}
 
-	_footer->setText(QString("TG 190x4 EDITION v%1").arg(currentVersionText()));
+	_footer->setText(u"TG 190x4 EDITION v%1"_q.arg(currentVersionText()));
 }
 
 rpl::producer<> Widget::showSettingsRequested() const {
@@ -872,7 +872,9 @@ void Widget::updateControlsGeometry() {
 			height() - st::introTermsBottom - _terms->height());
 	}
 
-	_footer->move((width() - _footer->width()) / 2, height() - _footer->height() - st::lineWidth * 6);
+	_footer->move(
+		(width() - _footer->width()) / 2,
+		height() - _footer->height() - st::lineWidth * 6);
 }
 
 void Widget::keyPressEvent(QKeyEvent *e) {

@@ -8,50 +8,60 @@
 
 #include "api/api_common.h"
 #include "ayu/data/entities.h"
+#include "ayu/utils/metadata_parsers.h"
 #include "ayu/utils/rc_manager.h"
 #include "core/application.h"
 #include "data/data_media_types.h"
 #include "dialogs/dialogs_main_list.h"
 #include "info/profile/info_profile_badge.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+
 namespace Api {
 struct SendOptions;
-}
+} // namespace Api
+
+namespace Ui {
+class RpWidget;
+struct PreparedList;
+} // namespace Ui
 
 using UsernameResolverCallback = Fn<void(const QString &, PeerData *)>;
 
-class TimedCountDownLatch
-{
+class TimedCountDownLatch {
 public:
-    explicit TimedCountDownLatch(int count)
-        : count_(count) {
-    }
+	explicit TimedCountDownLatch(int count)
+	: _count(count) {
+	}
 
-    TimedCountDownLatch(const TimedCountDownLatch &) = delete;
-    TimedCountDownLatch &operator=(const TimedCountDownLatch &) = delete;
+	TimedCountDownLatch(const TimedCountDownLatch &) = delete;
+	TimedCountDownLatch &operator=(const TimedCountDownLatch &) = delete;
 
-    void countDown() {
-        std::unique_lock lock(mutex_);
-        if (count_ > 0) {
-            count_--;
-        }
-        if (count_ == 0) {
-            cv_.notify_all();
-        }
-    }
+	void countDown() {
+		std::unique_lock lock(_mutex);
+		if (_count > 0) {
+			_count--;
+		}
+		if (_count == 0) {
+			_cv.notify_all();
+		}
+	}
 
-    bool await(std::chrono::milliseconds timeout) {
-        std::unique_lock lock(mutex_);
-        if (count_ == 0) {
-            return true;
-        }
-        return cv_.wait_for(lock, timeout, [this] { return count_ == 0; });
-    }
+	bool await(std::chrono::milliseconds timeout) {
+		std::unique_lock lock(_mutex);
+		if (_count == 0) {
+			return true;
+		}
+		return _cv.wait_for(lock, timeout, [this] { return _count == 0; });
+	}
 
 private:
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    int count_;
+	std::mutex _mutex;
+	std::condition_variable _cv;
+	int _count = 0;
+
 };
 
 Main::Session *getSession(ID userId);
@@ -65,8 +75,9 @@ bool isSupporterPeer(ID peerId);
 bool isCustomBadgePeer(ID peerId);
 CustomBadge getCustomBadge(ID peerId);
 
-rpl::producer<Info::Profile::Badge::Content> ExteraBadgeTypeFromPeer(not_null<PeerData*> peer);
-Fn<void()> badgeClickHandler(not_null<PeerData *> peer);
+rpl::producer<Info::Profile::Badge::Content> ExteraBadgeTypeFromPeer(
+	not_null<PeerData*> peer);
+Fn<void()> badgeClickHandler(not_null<PeerData*> peer);
 
 bool isMessageHidden(not_null<HistoryItem*> item);
 
@@ -86,29 +97,43 @@ QString getMediaMime(not_null<HistoryItem*> message);
 QString getMediaName(not_null<HistoryItem*> message);
 QString getMediaResolution(not_null<HistoryItem*> message);
 QString getMediaDC(not_null<HistoryItem*> message);
+QString getMediaBitrate(not_null<HistoryItem*> message);
+void requestMediaDetails(
+	not_null<HistoryItem*> message,
+	not_null<Ui::RpWidget*> owner,
+	Fn<void(AyuMetadata::MediaDetails)> done);
 
 QString getPeerDC(not_null<PeerData*> peer);
 
 int getScheduleTime(int64 sumSize);
 
-bool isMessageSavable(not_null<HistoryItem *> item);
-void processMessageDelete(not_null<HistoryItem *> item);
+bool isMessageSavable(not_null<HistoryItem*> item);
+[[nodiscard]] bool SaveDeletedMessage(not_null<HistoryItem*> item);
 
-void searchUserById(ID userId, Main::Session *session, const UsernameResolverCallback &callback);
-void searchChatById(ID chatId, Main::Session *session, const UsernameResolverCallback &callback);
+void searchUserById(
+	ID userId,
+	Main::Session *session,
+	const UsernameResolverCallback &callback);
+void searchChatById(
+	ID chatId,
+	Main::Session *session,
+	const UsernameResolverCallback &callback);
 
 ID getUserIdFromPackId(uint64 id);
 
 TextWithTags extractText(not_null<HistoryItem*> item);
-bool mediaDownloadable(const Data::Media* media);
+bool mediaDownloadable(const Data::Media *media);
 
-TextWithEntities reverseLocalPremiumEmoji(const TextWithEntities &text, not_null<History *> history, bool isForQuote = false);
+TextWithEntities reverseLocalPremiumEmoji(
+	const TextWithEntities &text,
+	not_null<History*> history,
+	bool isForQuote = false);
 void applyLocalPremiumEmoji(TextWithEntities &text);
 
-not_null<Main::Session *> currentSession();
+not_null<Main::Session*> currentSession();
 
-PeerData* getPeerFromDialogId(ID id);
-PeerData* getPeerFromDialogId(unsigned long long id);
+PeerData *getPeerFromDialogId(ID id);
+PeerData *getPeerFromDialogId(unsigned long long id);
 
 QString filterZalgo(const QString &text);
 
@@ -118,8 +143,14 @@ bool prependPseudoReply(
 	not_null<History*> history,
 	TextWithTags &caption,
 	FullReplyTo &replyTo);
+void prependAlbumPseudoReply(
+	not_null<History*> history,
+	Ui::PreparedList &list,
+	FullReplyTo replyTo);
 
-void getRegistrationDate(not_null<PeerData*> peer, Fn<void(TextWithEntities)> callback);
+void getRegistrationDate(
+	not_null<PeerData*> peer,
+	Fn<void(TextWithEntities)> callback);
 
 QString getBetterLinkPreview(const QString &url);
 

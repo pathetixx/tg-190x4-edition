@@ -7,11 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/reactions/history_view_reactions_selector_keyboard.h"
 
-#include "ayu/ayu_settings.h"
-#include "ayu/utils/qt_key_modifiers_extended.h"
 #include "chat_helpers/emoji_list_widget.h"
-#include "data/data_peer.h"
-#include "history/history.h"
 #include "history/history_item.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
@@ -23,6 +19,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
+
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "ayu/ui/context_menu/context_menu.h"
+#include "ayu/utils/qt_key_modifiers_extended.h"
+#include "data/data_peer.h"
+#include "history/history.h"
+
 
 namespace HistoryView::Reactions {
 
@@ -206,12 +210,19 @@ AttachSelectorResult AttachSelectorToMenu(
 		TextWithEntities about,
 		std::optional<int> *collapsedTop) {
 	const auto &settings = AyuSettings::getInstance();
+	if (!AyuUi::needToShowItem(settings.showReactionsPanelInContextMenu())) {
+		return AttachSelectorResult::Skipped;
+	}
+
 	const auto peer = item->history()->peer;
-	if ((peer->isBroadcast() && !settings.showChannelReactions())
+	if ((peer->isChannel()
+			&& !peer->isMegagroup()
+			&& !settings.showChannelReactions())
 		|| (peer->isMegagroup() && !settings.showGroupReactions())
 		|| (peer->isUser() && !settings.showPrivateChatReactions())) {
 		return AttachSelectorResult::Skipped;
 	}
+
 	const auto result = AttachSelectorToMenu(
 		menu,
 		desiredPosition,
@@ -238,17 +249,8 @@ AttachSelectorResult AttachSelectorToMenu(
 		menu->hideMenu();
 	}, selector->lifetime());
 
-	const auto weak = base::make_weak(controller);
-	controller->enableGifPauseReason(Window::GifPauseReason::MediaPreview);
-	QObject::connect(
-		menu.get(),
-		&QObject::destroyed,
-		[weak] {
-			if (const auto strong = weak.get()) {
-				strong->disableGifPauseReason(
-					Window::GifPauseReason::MediaPreview);
-			}
-		});
+	menu->lifetime().add(
+		controller->pauseGifs(Window::GifPauseReason::MediaPreview));
 
 	if (collapsedTop) {
 		*collapsedTop = selector->collapsedTopInParent();

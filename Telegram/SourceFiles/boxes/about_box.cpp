@@ -31,8 +31,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_premium.h"
 #include "styles/style_settings.h"
 
-#include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 
 // AyuGram includes
 #include "data/data_chat_participant_status.h"
@@ -45,11 +45,11 @@ namespace {
 rpl::producer<TextWithEntities> Text() {
 	return tr::lng_about_text2(
 		lt_gpl_link,
-		rpl::single(Ui::Text::Link(
+		rpl::single(tr::link(
 			"GNU GPL",
 			"https://github.com/pathetixx/tg-190x4-edition/blob/main/LICENSE")),
 		lt_github_link,
-		rpl::single(Ui::Text::Link(
+		rpl::single(tr::link(
 			"GitHub",
 			"https://github.com/pathetixx/tg-190x4-edition")),
 		tr::marked);
@@ -57,7 +57,9 @@ rpl::producer<TextWithEntities> Text() {
 
 } // namespace
 
-void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController*) {
+void AboutBox(
+		not_null<Ui::GenericBox*> box,
+		Window::SessionController*) {
 	box->setTitle(rpl::single(u"TG 190x4 EDITION"_q));
 
 	auto layout = box->verticalLayout();
@@ -92,13 +94,10 @@ void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController*) {
 	addText(Text());
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	box->addLeftButton(
-		rpl::single(QString("Releases")),
-		[box]
-		{
-			box->closeBox();
-			File::OpenUrl(u"https://github.com/pathetixx/tg-190x4-edition/releases"_q);
-		});
+	box->addLeftButton(rpl::single(u"Releases"_q), [=] {
+		box->closeBox();
+		File::OpenUrl(u"https://github.com/pathetixx/tg-190x4-edition/releases"_q);
+	});
 
 	box->setWidth(st::aboutWidth);
 }

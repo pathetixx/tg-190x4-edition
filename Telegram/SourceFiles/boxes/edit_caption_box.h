@@ -7,7 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "boxes/video_editor_hint.h"
 #include "history/view/controls/history_view_compose_media_edit_manager.h"
+#include "history/history_item_helpers.h"
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/layers/box_content.h"
 
@@ -94,7 +96,6 @@ private:
 	void showMenu(QPoint globalPos, bool forceTopRight);
 	void renameCurrentFile();
 	void setupPhotoEditorEventHandler();
-	void setupEditCoverHandler();
 	void setupClearCoverHandler();
 	void setupField();
 	void setupFieldAutocomplete();
@@ -112,7 +113,7 @@ private:
 
 	bool validateLength(const QString &text) const;
 	void applyChanges();
-	void save();
+	void save(int starsApproved = 0);
 	void closeAfterSave();
 
 	bool fileFromClipboard(not_null<const QMimeData*> data);
@@ -152,10 +153,12 @@ private:
 
 	Ui::PreparedList _preparedList;
 	HistoryView::MediaEditManager _mediaEditManager;
+	SendPaymentHelper _sendPayment;
 
 	mtpRequestId _saveRequestId = 0;
 
 	base::Timer _checkChangedTimer;
+	VideoEditorHint _videoEditorHint;
 	bool _isPhoto = false;
 	bool _isVideo = false;
 	bool _asFile = false;

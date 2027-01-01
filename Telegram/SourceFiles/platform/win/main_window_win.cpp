@@ -38,13 +38,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <windows.ui.viewmanagement.h>
 #include <UIViewSettingsInterop.h>
 
-
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/ui/ayu_logo.h"
 #include "platform/win/windows_app_user_model_id.h"
 #include <QtCore/QDir>
 #include <propkey.h>
+#include <propsys.h>
 #include <propvarutil.h>
 
 
@@ -629,9 +629,9 @@ void MainWindow::unreadCounterChangedHook() {
 
 void MainWindow::updateTaskbarAndIconCounters() {
 	const auto &settings = AyuSettings::getInstance();
-
-	const auto counter = settings.hideNotificationBadge() ? 0 : Core::App().unreadBadge();
-	const auto muted = settings.hideNotificationBadge() ? 0 : Core::App().unreadBadgeMuted();
+	const auto hideBadge = settings.hideNotificationBadge();
+	const auto counter = hideBadge ? 0 : Core::App().unreadBadge();
+	const auto muted = !hideBadge && Core::App().unreadBadgeMuted();
 	const auto controller = sessionController();
 	const auto session = controller ? &controller->session() : nullptr;
 

@@ -36,6 +36,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "ayu/utils/telegram_helpers.h"
+
+
 namespace HistoryView {
 
 BottomControls::BottomControls(
@@ -159,6 +164,7 @@ void BottomControls::updateControlsVisibility() {
 		toggleOne(_joinChannel.get());
 		toggleOne(_joinGroup.get());
 		toggleOne(_muteUnmute.get());
+		toggleOne(_discuss.get());
 		toggleOne(_botStart.get());
 		toggleOne(_unblock.get());
 	};
@@ -173,8 +179,11 @@ void BottomControls::updateControlsVisibility() {
 		} else if (isJoinGroup()) {
 			toggle(_joinGroup.get());
 		} else if (isMuteUnmute()) {
-			toggle(_muteUnmute.get());
+			toggle(hasDiscussionGroup()
+				? _discuss.get()
+				: static_cast<Ui::FlatButton*>(_muteUnmute.get()));
 		} else if (isBotStart()) {
+			refreshBotStartText();
 			toggle(_botStart.get());
 		} else {
 			toggle(nullptr);
@@ -197,6 +206,13 @@ bool BottomControls::isButtonActive() const {
 		return isJoinGroup();
 	}
 	return false;
+}
+
+bool BottomControls::isMuteUnmuteHidden() const {
+	return !isButtonActive()
+		&& isMuteUnmutePeer()
+		&& (AyuSettings::getInstance().channelBottomButton()
+			== ChannelBottomButton::Hidden);
 }
 
 bool BottomControls::botStartShown() const {
@@ -249,6 +265,10 @@ void BottomControls::setupButtons() {
 			this,
 			tr::lng_channel_mute(tr::now, tr::upper),
 			st::historyComposeButton);
+		_discuss = std::make_unique<Ui::FlatButton>(
+			this,
+			tr::ayu_ChannelBottomButtonDiscuss(tr::now, tr::upper),
+			st::historyComposeButton);
 		_reportMessages = std::make_unique<Ui::FlatButton>(
 			this,
 			QString(),
@@ -257,12 +277,35 @@ void BottomControls::setupButtons() {
 		_botStart->hide();
 		_joinChannel->hide();
 		_muteUnmute->hide();
+		_discuss->hide();
 		_reportMessages->hide();
 		_unblock->setClickedCallback([=] {
 			_actionRequests.fire(BottomControlsAction::Unblock);
 		});
-		_botStart->setClickedCallback([=] {
-			_actionRequests.fire(BottomControlsAction::BotStart);
+		_botStart->setAcceptBoth(true);
+		_botStart->clicks(
+		) | rpl::on_next([=](Qt::MouseButton button) {
+			if (button == Qt::LeftButton) {
+				_actionRequests.fire(BottomControlsAction::BotStart);
+			} else if (button == Qt::RightButton && isBotStart()) {
+				const auto info = _peer->asUser()->botInfo.get();
+				if (!info->startToken.isEmpty()) {
+					info->startToken = QString();
+					_peer->session().changes().peerUpdated(
+						_peer,
+						Data::PeerUpdate::Flag::BotStartToken);
+					updateControlsVisibility();
+				}
+			}
+		}, _botStart->lifetime());
+		_discuss->setClickedCallback([=] {
+			const auto channel = _peer->asChannel();
+			const auto chat = channel ? channel->discussionLink() : nullptr;
+			if (chat) {
+				_controller->showPeerHistory(
+					chat,
+					Window::SectionShow::Way::Forward);
+			}
 		});
 		_joinChannel->setClickedCallback([=] {
 			const auto show = _controller->uiShow();
@@ -450,7 +493,18 @@ void BottomControls::setupPeerUpdates() {
 			refreshJoinChannelText();
 			refreshMuteUnmuteText();
 		}, lifetime());
+		_peer->session().changes().peerUpdates(
+			_peer,
+			Data::PeerUpdate::Flag::DiscussionLink
+		) | rpl::on_next([=] {
+			updateControlsVisibility();
+		}, lifetime());
 	}
+	AyuSettings::getInstance().channelBottomButtonChanges(
+	) | rpl::on_next([=] {
+		refreshMuteUnmuteText();
+		updateControlsVisibility();
+	}, lifetime());
 }
 
 void BottomControls::refreshJoinChannelText() {
@@ -501,7 +555,8 @@ void BottomControls::refreshGiftToChannelShown() {
 	const auto channel = _peer->asChannel();
 	_giftToChannel->setVisible(channel
 		&& channel->isBroadcast()
-		&& channel->stargiftsAvailable());
+		&& channel->stargiftsAvailable()
+		&& isExteraPeer(getBareID(channel)));
 }
 
 void BottomControls::refreshDirectMessageShown() {
@@ -523,6 +578,17 @@ void BottomControls::refreshDirectMessageShown() {
 			}
 		});
 	}
+}
+
+void BottomControls::refreshBotStartText() {
+	const auto user = _peer->asUser();
+	const auto token = (user && user->botInfo)
+		? user->botInfo->startToken
+		: QString();
+	const auto start = tr::lng_bot_start(tr::now, tr::upper);
+	_botStart->setText(token.isEmpty()
+		? start
+		: u"%1 (%2)"_q.arg(start, token.left(20)));
 }
 
 void BottomControls::recomputeContentHeight() {
@@ -585,6 +651,12 @@ bool BottomControls::isJoinGroup() const {
 }
 
 bool BottomControls::isMuteUnmute() const {
+	return isMuteUnmutePeer()
+		&& (AyuSettings::getInstance().channelBottomButton()
+			!= ChannelBottomButton::Hidden);
+}
+
+bool BottomControls::isMuteUnmutePeer() const {
 	if (_mode != BottomControlsMode::History) {
 		return false;
 	}
@@ -592,6 +664,18 @@ bool BottomControls::isMuteUnmute() const {
 		|| (_peer->isGigagroup() && !Data::CanSendAnything(_peer))
 		|| _peer->isRepliesChat()
 		|| _peer->isVerifyCodes();
+}
+
+bool BottomControls::hasDiscussionGroup() const {
+	if (AyuSettings::getInstance().channelBottomButton()
+			!= ChannelBottomButton::DiscussWithFallback) {
+		return false;
+	}
+	const auto channel = _peer->asChannel();
+	return channel
+		&& channel->isBroadcast()
+		&& (channel->flags() & ChannelDataFlag::HasLink)
+		&& channel->discussionLink();
 }
 
 bool BottomControls::isReportMessages() const {
@@ -628,6 +712,9 @@ void BottomControls::resizeEvent(QResizeEvent *e) {
 	}
 	if (_muteUnmute) {
 		_muteUnmute->setGeometry(fullRect);
+	}
+	if (_discuss) {
+		_discuss->setGeometry(fullRect);
 	}
 	if (_reportMessages) {
 		_reportMessages->setGeometry(fullRect);

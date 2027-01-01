@@ -8,34 +8,49 @@
 
 #include "ui/widgets/buttons.h"
 
+class PeerData;
+
 namespace Ui {
 class FlatLabel;
+class VerticalLayout;
 } // namespace Ui
 
 namespace Data {
 class DocumentMedia;
-}
+} // namespace Data
+
+namespace Info {
+class Controller;
+} // namespace Info
 
 namespace Info::Profile {
 
 struct MusicButtonData;
 
-struct ResultCover
-{
+void AddAyuSavedMusic(
+	not_null<Ui::VerticalLayout*> layout,
+	not_null<Info::Controller*> controller,
+	not_null<PeerData*> peer,
+	rpl::producer<std::optional<QColor>> topBarColor);
+
+struct ResultCover {
 	QPixmap pix;
 	QColor bg;
-	bool noCover;
+	bool noCover = false;
 };
 
-class AyuMusicButton final : public Ui::RippleButton
-{
+class AyuMusicButton final : public Ui::RippleButton {
 public:
-	AyuMusicButton(QWidget *parent, MusicButtonData data, std::optional<QColor> overrideBg, Fn<void()> handler);
+	AyuMusicButton(
+		QWidget *parent,
+		MusicButtonData data,
+		std::optional<QColor> overrideBg,
+		Fn<void()> handler);
 	~AyuMusicButton();
 
 	void updateData(MusicButtonData data);
 
-	rpl::producer<> onReady() const {
+	[[nodiscard]] rpl::producer<> onReady() const {
 		return _onReady.events();
 	}
 

@@ -51,7 +51,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_chat.h"
 #include "settings/sections/settings_credits.h"
 #include "settings/sections/settings_folders.h"
+#include "settings/sections/settings_gift_market.h"
 #include "settings/sections/settings_information.h"
+#include "settings/sections/settings_language.h"
 #include "settings/sections/settings_notifications.h"
 #include "settings/sections/settings_premium.h"
 #include "settings/sections/settings_privacy_security.h"
@@ -77,21 +79,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/basic_click_handlers.h"
+#include "ui/new_badges.h"
 #include "ui/power_saving.h"
 #include "ui/rect.h"
 #include "ui/vertical_list.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
-#include <QtGui/QClipboard>
-#include <QtGui/QGuiApplication>
-#include <QtGui/QWindow>
-
 #include "styles/style_chat_helpers.h"
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QWindow>
 
 // AyuGram includes
 #include "ayu/ui/settings/settings_main.h"
@@ -176,7 +179,9 @@ Cover::Cover(
 			Window::GifPauseReason::Layer);
 	},
 	0, // customStatusLoopsLimit
-	Info::Profile::BadgeType::Extera | Info::Profile::BadgeType::ExteraSupporter | Info::Profile::BadgeType::ExteraCustom)
+	(Info::Profile::BadgeType::Extera
+		| Info::Profile::BadgeType::ExteraSupporter
+		| Info::Profile::BadgeType::ExteraCustom))
 , _userpic(
 	this,
 	controller,
@@ -197,8 +202,7 @@ Cover::Cover(
 	const auto hook = [=](Ui::FlatLabel::ContextMenuRequest request) {
 		if (request.selection.empty()) {
 			const auto callback = [=] {
-				auto id = IDString(_user);
-				TextUtilities::SetClipboardText({ id });
+				TextUtilities::SetClipboardText({ IDString(_user) });
 			};
 			request.menu->addAction(
 				tr::ayu_ContextCopyID(tr::now),
@@ -334,8 +338,11 @@ void Cover::refreshNameGeometry(int newWidth) {
 	if (const auto width = _badge.widget() ? _badge.widget()->width() : 0) {
 		nameWidth -= st::infoVerifiedCheckPosition.x() + width;
 	}
-	if (const auto width = _exteraBadge.widget() ? _exteraBadge.widget()->width() : 0) {
-		nameWidth -= st::infoVerifiedCheckPosition.x() + width;
+	const auto exteraWidth = _exteraBadge.widget()
+		? _exteraBadge.widget()->width()
+		: 0;
+	if (exteraWidth) {
+		nameWidth -= st::infoVerifiedCheckPosition.x() + exteraWidth;
 	}
 	_name->resizeToNaturalWidth(nameWidth);
 	_name->moveToLeft(nameLeft, nameTop, newWidth);
@@ -345,8 +352,8 @@ void Cover::refreshNameGeometry(int newWidth) {
 	_badge.move(badgeLeft, badgeTop, badgeBottom);
 	const auto exteraBadgeLeft = badgeLeft
 		+ (_badge.widget()
-			   ? (_badge.widget()->width() + st::infoVerifiedCheckPosition.x())
-			   : 0);
+			? (_badge.widget()->width() + st::infoVerifiedCheckPosition.x())
+			: 0);
 	_exteraBadge.move(exteraBadgeLeft, badgeTop, badgeBottom);
 }
 
@@ -483,26 +490,21 @@ void BuildSectionButtons(SectionBuilder &builder) {
 	builder.addButton({
 		.id = u"main/power"_q,
 		.title = tr::lng_settings_power_menu(),
+		.targetSection = PowerSavingId(),
 		.icon = { &st::menuIconPowerUsage },
-		.onClick = [=] {
-			controller->show(Box(PowerSavingBox, PowerSaving::Flags()));
-		},
 		.keywords = { u"battery"_q, u"animations"_q, u"power"_q, u"saving"_q },
 	});
 
 	builder.addButton({
 		.id = u"main/language"_q,
 		.title = tr::lng_settings_language(),
+		.targetSection = LanguageSectionId(),
 		.icon = { &st::menuIconTranslate },
 		.label = rpl::single(
 			Lang::GetInstance().id()
 		) | rpl::then(
 			Lang::GetInstance().idChanges()
 		) | rpl::map([] { return Lang::GetInstance().nativeName(); }),
-		.onClick = [=] {
-			static auto Guard = base::binary_guard();
-			Guard = LanguageBox::Show(controller);
-		},
 		.keywords = { u"translate"_q, u"localization"_q, u"language"_q },
 	});
 }
@@ -592,10 +594,30 @@ void BuildPremiumSection(SectionBuilder &builder) {
 	builder.addButton({
 		.id = u"main/business"_q,
 		.title = tr::lng_business_title(),
-		.icon = { .icon = &st::menuIconShop },
+		.icon = { .icon = &st::menuIconEarn },
 		.onClick = [=] { showOther(BusinessId()); },
 		.keywords = { u"work"_q, u"company"_q },
 	});
+
+	const auto marketEnabled = session->appConfig().get<bool>(
+		u"stargifts_merged_resale_enabled"_q,
+		true);
+	if (marketEnabled) {
+		const auto market = builder.addButton({
+			.id = u"main/gift-market"_q,
+			.title = tr::lng_settings_gift_market(),
+			.icon = { .icon = &st::menuIconShop },
+			.onClick = [=] { showOther(GiftMarketId()); },
+			.keywords = { u"collectibles"_q, u"resale"_q, u"buy"_q },
+		});
+		if (market) {
+			Ui::NewBadge::AddAfterButtonText(
+				market,
+				tr::lng_settings_gift_market(),
+				st::settingsButton,
+				QDate(2026, 12, 11));
+		}
+	}
 
 	if (session->premiumCanBuy()) {
 		builder.addButton({
@@ -883,13 +905,12 @@ void SetupLanguageButton(
 		) | rpl::map([] { return Lang::GetInstance().nativeName(); }),
 		st::settingsButton,
 		{ &st::menuIconTranslate });
-	const auto guard = Ui::CreateChild<base::binary_guard>(button.get());
 	button->addClickHandler([=] {
 		const auto m = button->clickModifiers();
 		if ((m & Qt::ShiftModifier) && (m & Qt::AltModifier)) {
 			Lang::CurrentCloudManager().switchToLanguage({ u"#custom"_q });
 		} else {
-			*guard = LanguageBox::Show(window->sessionController());
+			LanguageBox::Show(window->sessionController());
 		}
 	});
 }

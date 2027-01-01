@@ -63,11 +63,6 @@ endif()
 
 set(TDESKTOP_L10N_CAPTURE "" CACHE PATH "Path to an l10n-tdesktop checkout, compiles its localization capture into the -testagent harness.")
 
-option(DESKTOP_APP_DISABLE_SWIFT6 "Disable local on-device translation (build without Swift 6 on macOS)." OFF)
-if (DESKTOP_APP_DISABLE_SWIFT6)
-    target_compile_definitions(Telegram PRIVATE TDESKTOP_DISABLE_SWIFT6)
-endif()
-
 set(TDESKTOP_UPDATE_CHANNEL "stable" CACHE STRING "Compile-time update channel (stable, beta, canary-public, canary-private).")
 set(TDESKTOP_CANARY_COUNTER "0" CACHE STRING "Per-channel canary build counter, required positive for canary channels.")
 set(TDESKTOP_CANARY_COMMIT "" CACHE STRING "Short commit hash shown in the canary version string.")
@@ -138,4 +133,8 @@ if (APPLE)
         ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/platform/mac/notifications_manager_mac_un.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/platform/mac/specific_mac.mm
         PROPERTIES COMPILE_OPTIONS -Wno-error=deprecated-declarations)
+    # Vendored sqlite_orm.h triggers Clang warnings under -Werror.
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/ayu/data/ayu_database.cpp
+        PROPERTIES COMPILE_OPTIONS -Wno-error)
 endif()

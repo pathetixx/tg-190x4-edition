@@ -530,7 +530,7 @@ if customRunCommand:
 stage('patches', """
     git clone https://github.com/desktop-app/patches.git
     cd patches
-    git checkout 9fe617ab53d7699e9f7d39c6f6f4104b1b48e50b
+    git checkout 0d3c64f3fc7703e7f54379b178bf8568ba6dda77
 mac:
     sed -i '' "s/10.13/$MACOSX_DEPLOYMENT_TARGET/g" macos_meson_*.txt
     git clone https://github.com/desktop-app/qt6_highsierra_patches.git qt6_highsierra
@@ -876,6 +876,8 @@ stage('dav1d', """
 win32:
     SET "TARGET=x86"
     SET "DAV1D_ASM_DISABLE=-Denable_asm=false"
+depends:patches/dav1d.patch
+    git apply ../patches/dav1d.patch
 win64:
     SET "TARGET=x86_64"
     SET "DAV1D_ASM_DISABLE="
@@ -1216,14 +1218,10 @@ win:
     git clone -b n12.1.14.0 https://github.com/FFmpeg/nv-codec-headers.git
 """)
 
-stage('regex', """
-    git clone --depth 1 -b boost-1.92.0 https://github.com/boostorg/regex.git
-""")
-
 stage('ffmpeg', """
     git clone -b release/8.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg
     cd ffmpeg
-    git checkout b591b1fc0f69af869a2462963b96ef8aeeb456b6
+    git checkout ffe6cbcbb34c2e352d18ca16b998e4887354a418
 depends:cache_keys/opus
 depends:patches/ffmpeg/*.patch
 win:
@@ -1807,7 +1805,7 @@ win:
 stage('tg_owt', """
     git clone https://github.com/desktop-app/tg_owt.git
     cd tg_owt
-    git checkout b0f60203a4348eb4062346a18276170a499f9234
+    git checkout 6ead2b16525ec47a88c5fabce5169c5267577df7
     git submodule update --init --recursive
 depends:cache_keys/opus
 win:
@@ -2023,9 +2021,11 @@ win_mac:
     git apply ../patches/wallet-engine.patch
 """)
 
-tinyasrRevision = 'e034289132667fa8e87dd8d474a4dc59d447b2dc'
+# Re-fetch both crates once because the old CI prune stripped their sources.
+tinyasrRevision = 'bd8e59900de75a18ce1dc0041d6afb703a53c117'
 tinylidRevision = 'dc720ee2289ff0cbf5959a888294be1b928ac072'
 stage('tinyasr', """
+version: 2
     git init tinyasr
     cd tinyasr
     git remote add origin https://github.com/dkaraush/tinyasr.git
@@ -2035,6 +2035,7 @@ stage('tinyasr', """
 """)
 
 stage('tinylid', """
+version: 2
     git init tinylid
     cd tinylid
     git remote add origin https://github.com/dkaraush/tinylid.git

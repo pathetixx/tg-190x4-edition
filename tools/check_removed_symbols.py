@@ -60,7 +60,7 @@ def defined_in_mod(name):
     """A local the mod declares itself is not an upstream symbol it lost."""
     declaration = re.compile(
         r"(?<![\w.>:])(?!(?:" + "|".join(NOT_A_TYPE) + r")\b)"
-        r"[A-Za-z_][\w:]*(?:<[^;()]*>)?[\s*&]+" + re.escape(name)
+        r"[A-Za-z_][\w:]*(?:<(?:[^;()]|\([^;()]*\))*>)?[\s*&]+" + re.escape(name)
         + r"\s*(?:=|;|\{|\[)")
     listing = git("grep", "-hIw", "--", name, MOD_PATH, VENDORED)
     return any(declaration.search(code_only(line)) for line in listing.splitlines())
@@ -86,7 +86,7 @@ def main():
         for name in orphans:
             print(f"[ERROR] {name} is used only by mod code and defined nowhere")
         return 1
-    print("every one of them still resolves outside the mod")
+    print("all references resolve in the mod or the rest of the tree")
     return 0
 
 

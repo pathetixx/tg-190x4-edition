@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
 #include "boxes/peer_list_controllers.h"
+#include "chat_helpers/compose/compose_show.h"
+#include "data/data_session.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
@@ -20,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "window/window_separate_id.h"
 #include "window/window_session_controller.h"
+#include "window/window_undo_toast.h"
 
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
@@ -27,6 +30,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 #include <QtGui/QPainter>
+
+// AyuGram includes
+#include "styles/style_ayu_icons.h"
+
 
 namespace {
 
@@ -46,7 +53,20 @@ public:
 		int y,
 		int outerWidth) override;
 
+	QSize rightActionSize() const override;
+	QMargins rightActionMargins() const override;
+	bool rightActionDisabled() const override;
+	void rightActionPaint(
+		QPainter &p,
+		int x,
+		int y,
+		int outerWidth,
+		bool selected,
+		bool actionSelected) override;
+
 private:
+	[[nodiscard]] bool isMutualContact() const;
+
 	const Fn<bool()> _selecting;
 	Ui::RoundCheckbox _check;
 
@@ -83,6 +103,49 @@ void SelectableContactRow::paintUserpicOverlay(
 	_check.paint(p, x + shift, y + shift, outerWidth);
 }
 
+QSize SelectableContactRow::rightActionSize() const {
+	return isMutualContact()
+		? st::ayuContactsMutualIcon.size()
+		: QSize();
+}
+
+QMargins SelectableContactRow::rightActionMargins() const {
+	const auto size = rightActionSize();
+	if (size.isEmpty()) {
+		return QMargins();
+	}
+	const auto right = st::contactsWithStories.item.photoPosition.x();
+	return QMargins(
+		right,
+		(st::contactsWithStories.item.height - size.height()) / 2,
+		right,
+		0);
+}
+
+bool SelectableContactRow::rightActionDisabled() const {
+	return false;
+}
+
+void SelectableContactRow::rightActionPaint(
+		QPainter &p,
+		int x,
+		int y,
+		int outerWidth,
+		bool selected,
+		bool actionSelected) {
+	if (!isMutualContact()) {
+		return;
+	}
+	(selected || actionSelected
+		? st::ayuContactsMutualIconOver
+		: st::ayuContactsMutualIcon).paint(p, x, y, outerWidth);
+}
+
+bool SelectableContactRow::isMutualContact() const {
+	const auto user = peer()->asUser();
+	return user && (user->flags() & UserDataFlag::MutualContact);
+}
+
 class ContactsListController final
 	: public ContactsBoxController
 	, public base::has_weak_ptr {
@@ -95,6 +158,7 @@ public:
 
 	void rowClicked(not_null<PeerListRow*> row) override;
 	void rowMiddleClicked(not_null<PeerListRow*> row) override;
+	void rowRightActionClicked(not_null<PeerListRow*> row) override;
 	base::unique_qptr<Ui::PopupMenu> rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) override;
@@ -107,6 +171,7 @@ public:
 	void deleteSelected();
 
 protected:
+	void prepareViewHook() override;
 	std::unique_ptr<PeerListRow> createRow(
 		not_null<UserData*> user) override;
 
@@ -123,7 +188,6 @@ private:
 	[[nodiscard]] static bool Selectable(not_null<PeerListRow*> row);
 	void toggleSelected(not_null<PeerListRow*> row);
 	void applySelected(base::flat_set<PeerListRowId> ids);
-	void removeRows(const std::vector<not_null<UserData*>> &users);
 
 	const not_null<Window::SessionController*> _window;
 	base::flat_set<PeerListRowId> _selected;
@@ -159,7 +223,7 @@ bool ContactsListController::Selectable(not_null<PeerListRow*> row) {
 
 std::unique_ptr<PeerListRow> ContactsListController::createRow(
 		not_null<UserData*> user) {
-	if (user->isSelf()) {
+	if (user->isSelf() || session().data().contactRemovalPending(user)) {
 		return nullptr;
 	}
 	auto result = std::make_unique<SelectableContactRow>(
@@ -189,18 +253,32 @@ void ContactsListController::rowMiddleClicked(not_null<PeerListRow*> row) {
 	_wheelClicks.fire(row->peer());
 }
 
+void ContactsListController::rowRightActionClicked(
+		not_null<PeerListRow*> row) {
+	const auto user = row->peer()->asUser();
+	if (user && (user->flags() & UserDataFlag::MutualContact)) {
+		delegate()->peerListUiShow()->showToast(
+			tr::ayu_MutualContactInfo(tr::now));
+	}
+}
+
 base::unique_qptr<Ui::PopupMenu> ContactsListController::rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) {
 	if (selecting() || !Selectable(row)) {
 		return nullptr;
 	}
+	const auto id = row->id();
 	auto result = base::make_unique_q<Ui::PopupMenu>(
 		parent,
 		st::popupMenuWithIcons);
 	result->addAction(
 		tr::lng_context_select_msg(tr::now),
-		crl::guard(this, [=] { toggleSelected(row); }),
+		crl::guard(this, [=] {
+			if (const auto row = delegate()->peerListFindRow(id)) {
+				toggleSelected(row);
+			}
+		}),
 		&st::menuIconSelect);
 	return result;
 }
@@ -318,18 +396,52 @@ void ContactsListController::deleteSelected() {
 	const auto confirmed = crl::guard(this, [=](Fn<void()> close) {
 		close();
 		clearSelection();
-		auto inputs = QVector<MTPInputUser>();
-		inputs.reserve(users.size());
-		for (const auto &user : users) {
-			inputs.push_back(user->inputUser());
+		const auto owner = &session();
+		auto batch = users;
+		std::erase_if(batch, [=](not_null<UserData*> user) {
+			return !user->isContact()
+				|| owner->data().contactRemovalPending(user);
+		});
+		if (batch.empty()) {
+			return;
 		}
-		const auto api = &session().api();
-		api->request(MTPcontacts_DeleteContacts(
-			MTP_vector<MTPInputUser>(std::move(inputs))
-		)).done(crl::guard(this, [=](const MTPUpdates &result) {
-			removeRows(users);
-			api->applyUpdates(result);
-		})).send();
+		const auto finish = [=] {
+			owner->data().setContactRemovalPending(batch, false);
+		};
+		owner->data().setContactRemovalPending(batch, true);
+		auto action = Window::UndoAction{
+			.text = tr::lng_undo_contacts_deleted(
+				tr::now,
+				lt_count,
+				batch.size(),
+				tr::marked),
+			.commit = [=] {
+				auto inputs = QVector<MTPInputUser>();
+				for (const auto &user : batch) {
+					if (user->isContact()) {
+						inputs.push_back(user->inputUser());
+					}
+				}
+				if (inputs.empty()) {
+					finish();
+					return;
+				}
+				const auto api = &owner->api();
+				auto request = MTPcontacts_DeleteContacts(
+					MTP_vector<MTPInputUser>(std::move(inputs)));
+				api->request(
+					std::move(request)
+				).done([=](const MTPUpdates &result) {
+					api->applyUpdates(result);
+					finish();
+				}).fail(finish).send();
+			},
+			.undo = finish,
+		};
+		Window::ShowUndoToast(
+			owner,
+			std::move(action),
+			_window->uiShow()->toastParent());
 	});
 	delegate()->peerListUiShow()->showBox(Ui::MakeConfirmBox({
 		.text = text,
@@ -339,14 +451,25 @@ void ContactsListController::deleteSelected() {
 	}));
 }
 
-void ContactsListController::removeRows(
-		const std::vector<not_null<UserData*>> &users) {
-	for (const auto &user : users) {
-		if (const auto row = delegate()->peerListFindRow(user->id.value)) {
-			delegate()->peerListRemoveRow(row);
+void ContactsListController::prepareViewHook() {
+	session().data().contactRemovalChanges(
+	) | rpl::on_next([=](const std::vector<not_null<UserData*>> &users) {
+		auto selected = _selected;
+		for (const auto &user : users) {
+			const auto id = user->id.value;
+			if (user->isContact()
+				&& !session().data().contactRemovalPending(user)) {
+				appendRow(user);
+			} else if (const auto row = delegate()->peerListFindRow(id)) {
+				selected.remove(id);
+				delegate()->peerListRemoveRow(row);
+			}
 		}
-	}
-	delegate()->peerListRefreshRows();
+		if (selected != _selected) {
+			applySelected(std::move(selected));
+		}
+		refreshContactRows();
+	}, lifetime());
 }
 
 } // namespace

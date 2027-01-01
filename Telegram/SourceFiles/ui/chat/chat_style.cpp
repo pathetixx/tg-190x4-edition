@@ -234,6 +234,9 @@ ChatStyle::ChatStyle(rpl::producer<ColorIndicesCompressed> colorIndices) {
 	make(_priceTagTextPalette, st::priceTagTextPalette);
 	make(_historyRepliesInvertedIcon, st::historyRepliesInvertedIcon);
 	make(_historyViewsInvertedIcon, st::historyViewsInvertedIcon);
+	make(
+		_historyForwardsInvertedIcon,
+		st::ayuHistoryForwardsInvertedIcon);
 	make(_historyViewsSendingIcon, st::historyViewsSendingIcon);
 	make(
 		_historyViewsSendingInvertedIcon,
@@ -403,6 +406,12 @@ ChatStyle::ChatStyle(rpl::producer<ColorIndicesCompressed> colorIndices) {
 		st::historyViewsInSelectedIcon,
 		st::historyViewsOutIcon,
 		st::historyViewsOutSelectedIcon);
+	make(
+		&MessageStyle::historyForwardsIcon,
+		st::ayuHistoryForwardsInIcon,
+		st::ayuHistoryForwardsInSelectedIcon,
+		st::ayuHistoryForwardsOutIcon,
+		st::ayuHistoryForwardsOutSelectedIcon);
 	make(
 		&MessageStyle::historyPinIcon,
 		st::historyPinInIcon,
@@ -662,7 +671,12 @@ ChatStyle::ChatStyle(not_null<const style::palette*> isolated)
 
 ChatStyle::~ChatStyle() = default;
 
-void ChatStyle::apply(not_null<ChatTheme*> theme) {
+void ChatStyle::apply(
+		not_null<ChatTheme*> theme,
+		ChatSurface surface,
+		Fn<bool()> isClassic) {
+	_surface = surface;
+	_isClassic = theme->key() ? nullptr : std::move(isClassic);
 	applyCustomPalette(theme->palette());
 }
 
@@ -679,9 +693,8 @@ void ChatStyle::updateDarkValue() {
 
 void ChatStyle::applyCustomPalette(const style::palette *palette) {
 	assignPalette(palette ? palette : style::main_palette::get().get());
-	if (palette) {
-		_defaultPaletteChangeLifetime.destroy();
-	} else {
+	_defaultPaletteChangeLifetime.destroy();
+	if (!palette) {
 		style::PaletteChanged(
 		) | rpl::on_next([=] {
 			assignPalette(style::main_palette::get());
@@ -723,11 +736,23 @@ void ChatStyle::clearColorIndexCaches() {
 	for (auto &cache : _coloredQuoteCaches) {
 		cache = nullptr;
 	}
+	for (auto &cache : _serviceQuoteCache) {
+		cache = nullptr;
+	}
+	for (auto &cache : _serviceReplyCache) {
+		cache = nullptr;
+	}
 	_collectibleCaches.clear();
 }
 
 void ChatStyle::assignPalette(not_null<const style::palette*> palette) {
 	*static_cast<style::palette*>(this) = *palette;
+	_grayOutgoing = (_surface == ChatSurface::Page)
+		&& _isClassic
+		&& _isClassic();
+	if (_surface == ChatSurface::Page) {
+		AdjustPaletteForPage(*this, _grayOutgoing);
+	}
 
 	// Only our own icons. style::internal::ResetIcons() would instead reset
 	// every icon in the process - including the app's, which this palette has

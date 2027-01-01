@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/components/credits.h"
 #include "data/notify/data_notify_settings.h"
 #include "data/data_changes.h"
+#include "data/data_chat_filters.h"
 #include "data/data_cloud_themes.h"
 #include "data/data_forum.h"
 #include "data/data_forum_icons.h"
@@ -47,6 +48,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
+
 
 namespace {
 
@@ -190,7 +192,13 @@ void UserData::setIsContact(bool is) {
 		? ContactStatus::Contact
 		: ContactStatus::NotContact;
 	if (_contactStatus != status) {
+		const auto history = (isContact() != is)
+			? owner().historyLoaded(this)
+			: nullptr;
 		_contactStatus = status;
+		if (history) {
+			owner().chatsFilters().refreshHistory(history);
+		}
 		session().changes().peerUpdated(this, UpdateFlag::IsContact);
 	}
 }
@@ -469,7 +477,8 @@ void UserData::setName(
 		filteredLastName = filterZalgo(filteredLastName);
 	}
 
-	bool changeName = !filteredFirstName.isEmpty() || !filteredLastName.isEmpty();
+	bool changeName = !filteredFirstName.isEmpty()
+		|| !filteredLastName.isEmpty();
 
 	if (changeName && filteredFirstName.trimmed().isEmpty()) {
 		firstName = filteredLastName;
@@ -485,20 +494,7 @@ void UserData::setName(
 }
 
 void UserData::setUsernames(const Data::Usernames &newUsernames) {
-	const auto wasUsername = username();
-	const auto wasUsernames = usernames();
-	_username.setUsernames(newUsernames);
-	const auto nowUsername = username();
-	const auto nowUsernames = usernames();
-	session().changes().peerUpdated(
-		this,
-		UpdateFlag()
-		| ((wasUsername != nowUsername)
-			? UpdateFlag::Username
-			: UpdateFlag())
-		| (!ranges::equal(wasUsernames, nowUsernames)
-			? UpdateFlag::Usernames
-			: UpdateFlag()));
+	updateUsernames(_username, newUsernames);
 }
 
 void UserData::setUsername(const QString &username) {
@@ -715,6 +711,15 @@ bool UserData::isFake() const {
 }
 
 bool UserData::isPremium() const {
+	if (id) {
+		const auto &settings = AyuSettings::getInstance();
+		if (settings.localPremium()) {
+			if (getSession(id.value)) {
+				return true;
+			}
+		}
+	}
+
 	return flags() & UserDataFlag::Premium;
 }
 
@@ -771,8 +776,12 @@ bool UserData::readDatesPrivate() const {
 }
 
 bool UserData::allowsForwarding() const {
-	return !(flags() & Flag::NoForwardsMyEnabled)
-		&& !(flags() & Flag::NoForwardsPeerEnabled);
+	return true;
+}
+
+bool UserData::isAyuNoForwards() const {
+	return (flags() & Flag::NoForwardsMyEnabled)
+		|| (flags() & Flag::NoForwardsPeerEnabled);
 }
 
 void UserData::setNoForwardsFlags(bool myEnabled, bool peerEnabled) {
@@ -1009,7 +1018,10 @@ void ApplyUserUpdate(
 		}
 	}
 	if (const auto info = user->botInfo.get()) {
-		info->canManageEmojiStatus = update.is_bot_can_manage_emoji_status();
+		if (!info->emojiStatusAccessPending) {
+			info->canManageEmojiStatus
+				= update.is_bot_can_manage_emoji_status();
+		}
 		user->setStarRefProgram(
 			Data::ParseStarRefProgram(update.vstarref_program()));
 		user->setBotProfileWidget(
@@ -1272,7 +1284,3 @@ Ui::BotVerifyDetails ParseBotVerifyDetails(const MTPBotVerification *info) {
 }
 
 } // namespace Data
-
-bool UserData::isAyuNoForwards() const {
-	return false;
-}

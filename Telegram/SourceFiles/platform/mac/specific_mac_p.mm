@@ -7,23 +7,25 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "platform/mac/specific_mac_p.h"
 
-#include "mainwindow.h"
-#include "mainwidget.h"
-#include "calls/calls_instance.h"
-#include "core/sandbox.h"
-#include "core/application.h"
-#include "core/core_settings.h"
-#include "core/version.h"
-#include "core/crash_reports.h"
-#include "menu/menu_dock.h"
-#include "storage/localstorage.h"
-#include "media/audio/media_audio.h"
-#include "window/window_controller.h"
 #include "base/platform/mac/base_utilities_mac.h"
 #include "base/platform/base_platform_info.h"
 #include "base/timer.h"
-#include "styles/style_window.h"
+#include "calls/calls_instance.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "core/crash_reports.h"
+#include "core/sandbox.h"
+#include "core/version.h"
+#include "mainwidget.h"
+#include "mainwindow.h"
+#include "media/audio/media_audio.h"
+#include "menu/menu_dock.h"
+#include "platform/platform_integration.h"
 #include "platform/platform_specific.h"
+#include "storage/localstorage.h"
+#include "window/window_controller.h"
+
+#include "styles/style_window.h"
 
 #include <QtGui/QWindow>
 #include <QtWidgets/QApplication>
@@ -108,6 +110,7 @@ void SetupDockMenu() {
 - (void) applicationDidBecomeActive:(NSNotification *)aNotification;
 - (void) applicationDidResignActive:(NSNotification *)aNotification;
 - (void) receiveWakeNote:(NSNotification*)note;
+- (void) receiveScreensWakeNote:(NSNotification*)note;
 - (void) receiveSleepNote:(NSNotification*)note;
 
 - (void) ignoreApplicationActivationRightNow;
@@ -169,6 +172,7 @@ ApplicationDelegate *_sharedDelegate = nil;
 	Core::Sandbox::Instance().customEnterFromEventLoop([&] {
 		Core::App().notifySystemSleep();
 		Core::App().checkLocalTime();
+		Core::App().platformIntegration().requestConnectionCheck();
 
 		LOG(("Audio Info: "
 			"-receiveWakeNote: received, scheduling detach from audio device"));
@@ -177,6 +181,17 @@ ApplicationDelegate *_sharedDelegate = nil;
 #if QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
 		Core::App().settings().setSystemDarkMode(Platform::IsDarkMode());
 #endif // Qt < 6.5.0
+	});
+}
+
+- (void) receiveScreensWakeNote:(NSNotification*)aNotification {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (!Core::IsAppLaunched()) {
+			return;
+		}
+		Core::Sandbox::Instance().customEnterFromEventLoop([] {
+			Core::App().platformIntegration().requestConnectionCheck();
+		});
 	});
 }
 
@@ -245,25 +260,23 @@ namespace Platform {
 
 void SetApplicationIcon(const QIcon &icon) {
 	const auto &settings = AyuSettings::getInstance();
-    if (settings.appIcon().isEmpty()) {
-        return;
-    }
+	const auto appIcon = settings.appIcon();
+	if (appIcon.isEmpty()) {
+		return;
+	}
 
-	const auto name = QString("AppIcon-") + settings.appIcon()[0].toUpper() + settings.appIcon().mid(1);
-    @autoreleasepool {
-        if (name == QString("AppIcon-Default")) {
-            NSApplication.sharedApplication.applicationIconImage = nil;
-            return;
-        }
-        
-        // NSString *iconPath = [NSBundle.mainBundle pathForResource:Q2NSString(name) ofType:@"icns"];
-        // NSImage *icon = [[NSImage alloc] initWithContentsOfFile:iconPath];
-		NSImage *icon = [NSBundle.mainBundle imageForResource:Q2NSString(name)];
-
-        if (icon) {
-            NSApplication.sharedApplication.applicationIconImage = icon;
-        }
-    }
+	const auto name = u"AppIcon-"_q + appIcon[0].toUpper() + appIcon.mid(1);
+	@autoreleasepool {
+		if (name == u"AppIcon-Default"_q) {
+			NSApplication.sharedApplication.applicationIconImage = nil;
+			return;
+		}
+		NSImage *image = [NSBundle.mainBundle
+			imageForResource:Q2NSString(name)];
+		if (image) {
+			NSApplication.sharedApplication.applicationIconImage = image;
+		}
+	}
 }
 
 rpl::producer<bool> ApplicationHiddenValue() {
@@ -314,6 +327,10 @@ void objc_start() {
 		addObserver: _sharedDelegate
 		selector: @selector(receiveWakeNote:)
 		name: NSWorkspaceDidWakeNotification object: NULL];
+	[[[NSWorkspace sharedWorkspace] notificationCenter]
+		addObserver: _sharedDelegate
+		selector: @selector(receiveScreensWakeNote:)
+		name: NSWorkspaceScreensDidWakeNotification object: NULL];
 	[[[NSWorkspace sharedWorkspace] notificationCenter]
 		addObserver: _sharedDelegate
 		selector: @selector(receiveSleepNote:)

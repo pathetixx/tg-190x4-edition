@@ -312,12 +312,6 @@ bool HasEditMessageAction(
 			&& context != Context::Monoforum)) {
 		return false;
 	}
-	const auto peer = item->history()->peer;
-	if (const auto channel = peer->asChannel()) {
-		if (!channel->isMegagroup() && !channel->canEditMessages()) {
-			return false;
-		}
-	}
 	return true;
 }
 
@@ -721,8 +715,18 @@ bool AddRescheduleAction(
 		not_null<ListWidget*> list) {
 	const auto owner = &request.navigation->session().data();
 
-	const auto goodSingle = HasEditMessageAction(request, list)
-		&& request.item->allowsReschedule();
+	const auto goodSingle = [&] {
+		const auto item = request.item;
+		if (!HasEditMessageAction(request, list)
+			|| !item->allowsReschedule()) {
+			return false;
+		}
+		const auto channel = item->history()->peer->asChannel();
+		return !channel
+			|| channel->isMegagroup()
+			|| channel->canEditMessages()
+			|| item->out();
+	}();
 	const auto goodMany = [&] {
 		if (goodSingle) {
 			return false;
@@ -830,8 +834,7 @@ bool AddReplyToMessageAction(
 	const auto topic = item ? item->topic() : nullptr;
 	const auto peer = item ? item->history()->peer.get() : nullptr;
 	if (!item
-		|| (!item->isRegular() && !CanReplyToEphemeral(item))
-		|| IsAnchoredEphemeral(item)
+		|| !CanReplyToItem(item)
 		|| (context != Context::History
 			&& context != Context::Replies
 			&& context != Context::Monoforum)) {
@@ -1174,7 +1177,7 @@ bool AddDeleteMessageAction(
 					nullptr,
 					opt));
 			} else {
-				controller->show(Box<DeleteMessagesBox>(item, false));
+				controller->show(Box<DeleteMessagesBox>(item));
 			}
 		}
 	});
@@ -1404,7 +1407,9 @@ void AddMessageActions(
 		const ContextMenuRequest &request,
 		not_null<ListWidget*> list) {
 	if (request.item) {
-		const auto context = request.view ? request.view->context() : Context::History;
+		const auto context = request.view
+			? request.view->context()
+			: Context::History;
 		AyuUi::AddHistoryAction(menu, request.item);
 		AyuUi::AddHideMessageAction(menu, request.item);
 		AyuUi::AddUserMessagesAction(menu, request.item);
@@ -1661,6 +1666,16 @@ void EditTagBox(
 	return result;
 }
 
+[[nodiscard]] const Data::SharedContact *LookupSharedContact(
+		not_null<Data::Session*> owner,
+		FullMsgId itemId) {
+	const auto item = owner->message(itemId);
+	const auto media = (item && item->computeUnavailableReason().isEmpty())
+		? item->media()
+		: nullptr;
+	return media ? media->sharedContact() : nullptr;
+}
+
 } // namespace
 
 void AddPostLinkAction(
@@ -1897,7 +1912,7 @@ void FillContextMenuItems(
 			? Data::CanSendAnything(topic)
 			: Data::CanSendAnything(peer);
 		if (canSendText
-			&& (item->isRegular() || CanReplyToEphemeral(item))
+			&& CanReplyToItem(item)
 			&& document
 			&& document->isVoiceMessage()) {
 			const auto msgId = item->fullId();
@@ -1935,7 +1950,9 @@ void FillContextMenuItems(
 	}
 	if (request.overSelection
 		&& view
-		&& !Ui::SkipTranslate(list->getSelectedText().rich)) {
+		&& !Ui::SkipTranslate(
+			&list->session(),
+			list->getSelectedText().rich)) {
 		const auto owner = &view->history()->owner();
 		result->addAction(tr::lng_context_translate_selected(tr::now), [=] {
 			if (const auto item = owner->message(itemId)) {
@@ -1947,6 +1964,13 @@ void FillContextMenuItems(
 					list->hasCopyRestrictionForSelected()));
 			}
 		}, &st::menuIconTranslate);
+	}
+	if (request.overSelection && view) {
+		AyuUi::AddCreateFilterAction(
+			result,
+			list->controller(),
+			item,
+			list->getSelectedText().rich.text);
 	}
 
 	AddTopMessageActions(result, request, list);
@@ -1968,34 +1992,12 @@ void FillContextMenuItems(
 		const auto media = view->media();
 		const auto mediaHasTextForCopy = media && media->hasTextForCopy();
 		const auto itemMedia = view->data()->media();
-		if (const auto contact = itemMedia
-			? itemMedia->sharedContact()
-			: nullptr) {
-			if (view->data()->allowsForward()
-				&& !list->hasCopyRestriction(view->data())
-				&& !contact->vcard.isEmpty()) {
-				const auto share = [=] {
-					const auto item = owner->message(itemId);
-					const auto media = item
-						? item->media()
-						: nullptr;
-					const auto card = media
-						? media->sharedContact()
-						: nullptr;
-					if (card) {
-						PeerMenuShareContactBox(
-							list->controller(),
-							*card);
-					}
-				};
-				result->addAction(
-					tr::lng_info_share_contact(tr::now),
-					share);
-			}
-			const auto phone = contact->phoneNumber;
-			result->addAction(tr::lng_profile_copy_phone(tr::now), [=] {
-				QGuiApplication::clipboard()->setText(phone);
-			}, &st::menuIconCopy);
+		if (itemMedia && itemMedia->sharedContact()) {
+			AddContactActions(
+				result,
+				view->data(),
+				list->controller(),
+				!list->hasCopyRestriction(view->data()));
 		} else if (itemMedia && itemMedia->gift()) {
 			AddGiftMessageAction(result, view->data(), list->controller());
 		}
@@ -2011,7 +2013,10 @@ void FillContextMenuItems(
 		if (const auto document = media ? media->getDocument() : nullptr) {
 			AddDocumentActions(result, document, view->data(), list);
 		}
-		if (!link && (view->hasVisibleText() || mediaHasTextForCopy)) {
+		const auto linkHasCopyAction = link
+			&& !link->copyToClipboardContextItemText().isEmpty();
+		if (!linkHasCopyAction
+			&& (view->hasVisibleText() || mediaHasTextForCopy)) {
 			if (!list->hasCopyRestriction(view->data())) {
 				const auto asGroup = (request.pointState != PointState::GroupPart);
 				result->addAction(tr::lng_context_copy_text(tr::now), [=] {
@@ -2032,16 +2037,19 @@ void FillContextMenuItems(
 				}, &st::menuIconCopy);
 			}
 
-			const auto translate = mediaHasTextForCopy
+			const auto translate = !item->computeUnavailableReason().isEmpty()
+				? tr::marked()
+				: mediaHasTextForCopy
 				? (HistoryView::TransribedText(item)
 					.append('\n')
 					.append(item->originalText()))
 				: item->originalText();
 			if ((!item->translation() || !item->history()->translatedTo())
 				&& !translate.text.isEmpty()
-				&& !Ui::SkipTranslate(translate)) {
+				&& !Ui::SkipTranslate(&list->session(), translate)) {
 				result->addAction(tr::lng_context_translate(tr::now), [=] {
-					if (const auto item = owner->message(itemId)) {
+					const auto item = owner->message(itemId);
+					if (item && item->computeUnavailableReason().isEmpty()) {
 						list->controller()->show(Box(
 							Ui::TranslateBox,
 							item->history()->peer,
@@ -2496,6 +2504,9 @@ void AddPollActions(
 		bool skipRetractVote,
 		bool skipViewStats) {
 	const auto itemId = item->fullId();
+	if (!item->computeUnavailableReason().isEmpty()) {
+		return;
+	}
 	{
 		constexpr auto kRadio = "\xf0\x9f\x94\x98";
 		const auto radio = QString::fromUtf8(kRadio);
@@ -2503,15 +2514,18 @@ void AddPollActions(
 		for (const auto &answer : poll->answers) {
 			text.append('\n').append(radio).append(answer.text);
 		}
-		if (!Ui::SkipTranslate(text)) {
+		if (!Ui::SkipTranslate(&poll->session(), text)) {
 			menu->addAction(tr::lng_context_translate(tr::now), [=] {
-				if (const auto item = poll->owner().message(itemId)) {
+				const auto item = poll->owner().message(itemId);
+				if (item && item->computeUnavailableReason().isEmpty()) {
 					controller->show(Box(
 						Ui::TranslateBox,
 						item->history()->peer,
 						MsgId(),
 						std::move(text),
-						item->forbidsForward()));
+						(CopyRestrictionTypeFor(
+							item->history()->peer->migrateToOrMe(),
+							item) != CopyRestrictionType::None)));
 				}
 			}, &st::menuIconTranslate);
 		}
@@ -2525,7 +2539,10 @@ void AddPollActions(
 	}
 	if (poll->canViewStats() && item->isRegular() && !skipViewStats) {
 		menu->addAction(tr::lng_polls_view_stats(tr::now), [=] {
-			ShowPollStatsBox(controller, itemId);
+			const auto item = poll->owner().message(itemId);
+			if (item && item->computeUnavailableReason().isEmpty()) {
+				ShowPollStatsBox(controller, itemId);
+			}
 		}, &st::menuIconStats);
 	}
 	if (poll->closed()) {
@@ -2554,6 +2571,31 @@ void AddPollActions(
 			}));
 		}, &st::menuIconRemove);
 	}
+}
+
+void AddContactActions(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<HistoryItem*> item,
+		not_null<Window::SessionController*> controller,
+		bool canShare) {
+	const auto owner = &item->history()->owner();
+	const auto itemId = item->fullId();
+	const auto contact = LookupSharedContact(owner, itemId);
+	if (!contact) {
+		return;
+	}
+	if (canShare && item->allowsForward() && !contact->vcard.isEmpty()) {
+		menu->addAction(tr::lng_info_share_contact(tr::now), [=] {
+			if (const auto card = LookupSharedContact(owner, itemId)) {
+				Window::PeerMenuShareContactBox(controller, *card);
+			}
+		});
+	}
+	menu->addAction(tr::lng_profile_copy_phone(tr::now), [=] {
+		if (const auto card = LookupSharedContact(owner, itemId)) {
+			QGuiApplication::clipboard()->setText(card->phoneNumber);
+		}
+	}, &st::menuIconCopy);
 }
 
 void AddSaveSoundForNotifications(
@@ -3194,6 +3236,9 @@ void AddEphemeralAboutAction(
 }
 
 TextWithEntities TransribedText(not_null<HistoryItem*> item) {
+	if (const auto saved = item->Get<HistoryMessageTranscription>()) {
+		return tr::marked(saved->text);
+	}
 	const auto media = item->media();
 	const auto document = media ? media->document() : nullptr;
 	if (!document || !document->isVoiceMessage()) {

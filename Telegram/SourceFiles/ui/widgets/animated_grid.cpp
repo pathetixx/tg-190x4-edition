@@ -18,12 +18,20 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QMouseEvent>
 
 namespace Ui {
+
+struct GridCellMotion {
+	QTransform transform;
+	float64 opacity = 1.;
+};
+
 namespace {
 
 constexpr auto kDuration = crl::time(560);
+constexpr auto kFadeIn = 0.22;
+constexpr auto kStagger = 0.06;
 
 float64 FadeProgress(float64 elapsed, bool opening, bool incoming) {
-	const auto duration = (opening && incoming) ? 0.22 : 0.15;
+	const auto duration = (opening && incoming) ? kFadeIn : 0.15;
 	return std::clamp(elapsed / duration, 0., 1.);
 }
 
@@ -35,8 +43,7 @@ float64 SpringRemaining(float64 time, float64 ratio) {
 		* (std::cos(wave * time) + decay / wave * std::sin(wave * time));
 }
 
-void TransformCell(
-		QPainter &p,
+[[nodiscard]] GridCellMotion CellMotion(
 		QRect cell,
 		QPoint pivot,
 		QRect viewport,
@@ -57,7 +64,7 @@ void TransformCell(
 			std::max(std::abs(near.y()), std::abs(far.y())));
 		const auto length = std::hypot(offset.x(), offset.y());
 		const auto fraction = std::min(1., length / std::max(1., longest));
-		const auto delay = (opening ? fraction : 1. - fraction) * 0.06;
+		const auto delay = (opening ? fraction : 1. - fraction) * kStagger;
 		const auto t = std::max(0., elapsed - delay);
 		shift = offset * ((opening ? -1. : 2.8) * SpringRemaining(t, 0.82));
 		scale += (opening ? -0.8 : 0.35) * SpringRemaining(t, 0.66);
@@ -73,10 +80,17 @@ void TransformCell(
 		scale += (opening ? 0.35 : -0.8) * t;
 		alpha = 1. - FadeProgress(elapsed, opening, false);
 	}
-	p.translate(QPointF(center) + shift);
-	p.scale(scale, scale);
-	p.translate(-center);
-	p.setOpacity(p.opacity() * alpha);
+	const auto position = QPointF(center) + shift;
+	auto transform = QTransform();
+	transform.translate(position.x(), position.y());
+	transform.scale(scale, scale);
+	transform.translate(-center.x(), -center.y());
+	return { .transform = transform, .opacity = alpha };
+}
+
+void ApplyMotion(QPainter &p, const GridCellMotion &motion) {
+	p.setTransform(motion.transform, true);
+	p.setOpacity(p.opacity() * motion.opacity);
 }
 
 } // namespace
@@ -85,38 +99,34 @@ AnimatedGrid::AnimatedGrid(
 	QWidget *parent,
 	bool list,
 	int top,
-	Fn<void()> finished)
+	Fn<void()> closing)
 : RpWidget(parent)
 , _scroll(CreateChild<ScrollArea>(this, st::boxScroll))
 , _canvas(_scroll->setOwnedWidget(object_ptr<RpWidget>(this)))
 , _list(list)
 , _top(top)
-, _finished(std::move(finished)) {
+, _onClosing(std::move(closing)) {
 	_canvas->setMouseTracking(true);
 	_canvas->installEventFilter(this);
 	_canvas->paintOn([=](QPainter &p) {
 		const auto clip = rect().translated(0, _scroll->scrollTop());
-		paintCells(p, clip, 1.);
+		paintCells(p, clip);
 	});
 	paintOn([=](QPainter &p) {
 		p.save();
 		p.setOpacity(_progress);
 		p.fillRect(rect().adjusted(0, _headerHeight, 0, 0), st::boxBg);
 		if (_headerHeight) {
-			const auto time = _closing ? 1. - _progress : _progress;
-			const auto elapsed = time * kDuration / 1000.;
-			const auto fade = FadeProgress(elapsed, !_closing, _closing);
-			const auto visible = _closing ? fade : 1. - fade;
+			const auto elapsed = motionProgress() * kDuration / 1000.;
+			const auto fade = FadeProgress(
+				elapsed,
+				!_returnFrom,
+				_returnFrom > 0.);
+			const auto visible = _returnFrom ? fade : 1. - fade;
 			p.setOpacity(1. - visible * (1. - _progress));
 			p.fillRect(0, 0, width(), _headerHeight, st::boxBg);
 		}
 		p.restore();
-		if (!_scroll->isHidden()) {
-			return;
-		}
-		p.translate(0, -_scroll->scrollTop());
-		const auto clip = rect().translated(0, _scroll->scrollTop());
-		paintCells(p, clip, _progress);
 	});
 }
 
@@ -124,25 +134,45 @@ AnimatedGrid *AnimatedGrid::childGrid() const {
 	return nullptr;
 }
 
+float64 AnimatedGrid::motionProgress() const {
+	return _returnFrom ? 1. - _progress / _returnFrom : _progress;
+}
+
 void AnimatedGrid::transformParentCell(
 		QPainter &p,
 		not_null<QWidget*> grid,
+		QRect cell) {
+	_paintedParentProgress = _list ? _progress : motionProgress();
+	ApplyMotion(p, parentMotion(grid, cell));
+}
+
+QPoint AnimatedGrid::parentCellPoint(
+		not_null<QWidget*> grid,
+		QRect cell,
+		QPoint point) const {
+	return parentMotion(grid, cell).transform.inverted().map(point);
+}
+
+GridCellMotion AnimatedGrid::parentMotion(
+		not_null<QWidget*> grid,
 		QRect cell) const {
+	const auto progress = _paintedParentProgress;
+	if (_list) {
+		return {
+			.transform = QTransform::fromTranslate(
+				-width() * 0.3 * progress,
+				0),
+		};
+	}
 	const auto pivot = grid->mapFromGlobal(mapToGlobal(_anchor));
 	const auto topLeft = grid->mapFromGlobal(mapToGlobal(QPoint()));
-	const auto bounds = QRect(topLeft, size());
-	if (_list) {
-		p.translate(-width() * 0.3 * _progress, 0);
-	} else {
-		TransformCell(
-			p,
-			cell,
-			pivot,
-			bounds,
-			_closing ? 1. - _progress : _progress,
-			!_closing,
-			_closing);
-	}
+	return CellMotion(
+		cell,
+		pivot,
+		QRect(topLeft, size()),
+		progress,
+		!_returnFrom,
+		_returnFrom > 0.);
 }
 
 void AnimatedGrid::setHeaderHeight(int height) {
@@ -163,34 +193,60 @@ void AnimatedGrid::prepareOpen(
 }
 
 void AnimatedGrid::closeGrid() {
-	if (!std::exchange(_closing, true)) {
-		if (!_progress && !_animation.animating()) {
-			hide();
-			_finished();
-		} else {
-			animate(false);
-		}
+	if (std::exchange(_closing, true)) {
+		return;
+	}
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+	_onClosing();
+	if (!_progress) {
+		finishClose();
+	} else {
+		animate(false);
 	}
 }
 
+void AnimatedGrid::finishClose() {
+	_animation.stop();
+	hide();
+	deleteLater();
+}
+
+void AnimatedGrid::finishOpen() {
+	if (_animation.animating()) {
+		_animation.stop();
+		applyProgress(1.);
+	}
+}
+
+void AnimatedGrid::applyProgress(float64 progress) {
+	_progress = progress;
+	_updateParent();
+	_canvas->update();
+	update();
+}
+
 void AnimatedGrid::animate(bool opening) {
-	const auto from = _progress;
-	_anchor = mapFromGlobal(_globalAnchor());
-	_scroll->hide();
+	const auto reverse = !opening
+		&& (_progress * kDuration / 1000. < kFadeIn + kStagger);
+	if (!opening && !reverse) {
+		_returnFrom = _progress;
+	}
+	if (!reverse) {
+		_anchor = mapFromGlobal(_globalAnchor());
+	}
+	_scroll->show();
 	const auto tick = [=] {
-		_progress = _animation.value(opening ? 1. : 0.);
-		_updateParent();
-		update();
-		if (!_animation.animating()) {
-			if (_closing) {
-				hide();
-				_finished();
-			} else {
-				_scroll->show();
-			}
+		applyProgress(_animation.value(opening ? 1. : 0.));
+		if (_closing && !_animation.animating()) {
+			finishClose();
 		}
 	};
-	_animation.start(tick, from, opening ? 1. : 0., kDuration, anim::linear);
+	_animation.start(
+		tick,
+		_progress,
+		opening ? 1. : 0.,
+		reverse ? crl::time(_progress * kDuration) : kDuration,
+		anim::linear);
 }
 
 void AnimatedGrid::resizeEvent(QResizeEvent *e) {
@@ -221,7 +277,29 @@ QRect AnimatedGrid::cellRect(int index) const {
 		width());
 }
 
+std::pair<int, int> AnimatedGrid::cellsInside(QRect clip) const {
+	const auto h = rowHeight();
+	const auto top = (clip.top() - _top) / h;
+	const auto first = std::max(0, top) * columns();
+	const auto last = (clip.bottom() / h + 2) * columns();
+	return { first, std::min(itemCount(), last) };
+}
+
 int AnimatedGrid::indexAt(QPoint point) const {
+	if (const auto child = childGrid()) {
+		const auto clip = rect().translated(0, _scroll->scrollTop());
+		if (!clip.contains(point)) {
+			return -1;
+		}
+		const auto [first, end] = cellsInside(clip);
+		for (auto i = end; i-- > first;) {
+			const auto cell = cellRect(i);
+			if (cell.contains(child->parentCellPoint(_canvas, cell, point))) {
+				return i;
+			}
+		}
+		return -1;
+	}
 	if (!width()
 		|| point.y() < _top
 		|| point.x() < 0
@@ -287,16 +365,12 @@ void AnimatedGrid::updateSelection() {
 	update();
 }
 
-void AnimatedGrid::paintCells(QPainter &p, QRect clip, float64 progress) {
+void AnimatedGrid::paintCells(QPainter &p, QRect clip) {
 	if (!itemCount()) {
 		paintEmpty(p, clip);
 		return;
 	}
-	const auto h = rowHeight();
-	const auto top = (clip.top() - _top) / h;
-	const auto first = std::max(0, top) * columns();
-	const auto last = (clip.bottom() / h + 2) * columns();
-	const auto end = std::min(itemCount(), last);
+	const auto [first, end] = cellsInside(clip);
 	const auto pivot = _anchor + QPoint(0, _scroll->scrollTop());
 	for (auto i = first; i < end; ++i) {
 		const auto cell = cellRect(i);
@@ -305,16 +379,15 @@ void AnimatedGrid::paintCells(QPainter &p, QRect clip, float64 progress) {
 			child->transformParentCell(p, _canvas, cell);
 		}
 		if (_list) {
-			p.translate(width() * (1. - progress), 0);
-		} else if (progress < 1.) {
-			TransformCell(
-				p,
+			p.translate(width() * (1. - _progress), 0);
+		} else if (_progress < 1.) {
+			ApplyMotion(p, CellMotion(
 				cell,
 				pivot,
 				clip,
-				_closing ? 1. - progress : progress,
-				!_closing,
-				!_closing);
+				motionProgress(),
+				!_returnFrom,
+				!_returnFrom));
 		}
 		paintCell(p, i, cell);
 		p.restore();

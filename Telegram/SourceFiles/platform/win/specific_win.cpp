@@ -7,25 +7,24 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "platform/win/specific_win.h"
 
-#include "platform/win/main_window_win.h"
-#include "platform/win/notifications_manager_win.h"
-#include "platform/win/windows_app_user_model_id.h"
-#include "platform/win/windows_dlls.h"
-#include "platform/win/windows_autostart_task.h"
-#include "base/platform/base_platform_info.h"
 #include "base/platform/win/base_windows_co_task_mem.h"
 #include "base/platform/win/base_windows_safe_library.h"
 #include "base/platform/win/base_windows_shlobj_h.h"
 #include "base/platform/win/base_windows_winrt.h"
-#include "core/version.h"
-#include "history/history_location_manager.h"
+#include "base/platform/base_platform_info.h"
 #include "core/crash_reports.h"
 #include "core/version.h"
+#include "history/history_location_manager.h"
+#include "platform/win/main_window_win.h"
+#include "platform/win/notifications_manager_win.h"
+#include "platform/win/windows_app_user_model_id.h"
+#include "platform/win/windows_autostart_task.h"
+#include "platform/win/windows_dlls.h"
 
 #include <QtCore/QOperatingSystemVersion>
-#include <QtWidgets/QApplication>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QWindow>
+#include <QtWidgets/QApplication>
 
 #include <ShObjIdl_core.h>
 #include <shellapi.h>
@@ -307,10 +306,10 @@ void psDoFixPrevious() {
 		HRESULT userDesktopRes = SHGetFolderPath(0, CSIDL_DESKTOPDIRECTORY, 0, SHGFP_TYPE_CURRENT, userDesktopFolder);
 		HRESULT commonDesktopRes = SHGetFolderPath(0, CSIDL_COMMON_DESKTOPDIRECTORY, 0, SHGFP_TYPE_CURRENT, commonDesktopFolder);
 		if (SUCCEEDED(userDesktopRes)) {
-			userDesktopLnk = QString::fromWCharArray(userDesktopFolder) + "\\AyuGram.lnk";
+			userDesktopLnk = QString::fromWCharArray(userDesktopFolder) + "\\TG190x4.lnk";
 		}
 		if (SUCCEEDED(commonDesktopRes)) {
-			commonDesktopLnk = QString::fromWCharArray(commonDesktopFolder) + "\\AyuGram.lnk";
+			commonDesktopLnk = QString::fromWCharArray(commonDesktopFolder) + "\\TG190x4.lnk";
 		}
 		QFile userDesktopFile(userDesktopLnk), commonDesktopFile(commonDesktopLnk);
 		if (QFile::exists(userDesktopLnk) && QFile::exists(commonDesktopLnk) && userDesktopLnk != commonDesktopLnk) {
@@ -503,7 +502,7 @@ void WriteCrashDumpDetails() {
 }
 
 bool ScreenshotProtectionSupported() {
-	return true;
+	return false;
 }
 
 bool AmbientScreenshotProtectionSupported() {

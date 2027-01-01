@@ -195,7 +195,6 @@ struct Photo::Streamed {
 	::Media::Streaming::Instance instance;
 	::Media::Streaming::FrameRequest frozenRequest;
 	QImage frozenFrame;
-	std::array<QImage, 4> roundingCorners;
 	QImage roundingMask;
 };
 
@@ -342,16 +341,17 @@ QSize Photo::countOptimalSize() {
 	const auto maxMediaWidth = hostedInstantView
 		? std::max(scaled.width(), st::maxMediaSize)
 		: st::maxMediaSize;
+	const auto bubble = _parent->hasBubble() && !_parent->bubbleless();
 	const auto minWidth = std::clamp(
 		_parent->minWidthForMedia(),
-		(_parent->hasBubble()
+		(bubble
 			? st::historyPhotoBubbleMinWidth
 			: st::minPhotoSize),
 		maxMediaWidth);
 	const auto maxActualWidth = std::max(scaled.width(), minWidth);
 	auto maxWidth = std::max(maxActualWidth, scaled.height());
 	auto minHeight = std::max(scaled.height(), st::minPhotoSize);
-	if (_parent->hasBubble()) {
+	if (bubble) {
 		const auto botTop = _parent->Get<FakeBotAboutTop>();
 		const auto captionMaxWidth = _parent->textualMaxWidth();
 		if (botTop || !_parent->data()->isFakeAboutView()) {
@@ -381,9 +381,10 @@ QSize Photo::countCurrentSize(int newWidth) {
 	const auto thumbMaxWidth = hostedInstantView
 		? std::max(newWidth, 1)
 		: std::min(newWidth, st::maxMediaSize);
+	const auto bubble = _parent->hasBubble() && !_parent->bubbleless();
 	const auto minWidth = std::clamp(
 		_parent->minWidthForMedia(),
-		std::min(thumbMaxWidth, _parent->hasBubble()
+		std::min(thumbMaxWidth, bubble
 			? st::historyPhotoBubbleMinWidth
 			: st::minPhotoSize),
 		thumbMaxWidth);
@@ -399,7 +400,7 @@ QSize Photo::countCurrentSize(int newWidth) {
 			hostedInstantView ? newWidth : maxWidth());
 	newWidth = std::max(pix.width(), minWidth);
 	auto newHeight = std::max(pix.height(), st::minPhotoSize);
-	if (_parent->hasBubble()) {
+	if (bubble) {
 		auto captionMaxWidth = _parent->textualMaxWidth();
 		const auto botTop = _parent->Get<FakeBotAboutTop>();
 		if (botTop) {
@@ -762,17 +763,13 @@ bool Photo::paintUserpicFrame(
 		if (AyuUserpic::ShouldOverrideShape(shape)) {
 			AyuUserpic::ApplyFrameRounding(
 				request,
-				_streamed->roundingCorners,
 				_streamed->roundingMask,
 				size);
 		} else if (forum) {
 			const auto radius = int(std::min(size.width(), size.height())
 				* Ui::ForumUserpicRadiusMultiplier());
-			if (_streamed->roundingCorners[0].width() != radius * ratio) {
-				_streamed->roundingCorners = Images::CornersMask(radius);
-			}
 			request.rounding = Images::CornersMaskRef(
-				_streamed->roundingCorners);
+				Ui::CachedCornersMasks(radius));
 		} else {
 			if (_streamed->roundingMask.size() != request.outer) {
 				_streamed->roundingMask = Images::EllipseMask(size);
@@ -813,7 +810,12 @@ void Photo::paintUserpicFrame(
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(context.st->msgServiceBg());
-		if (_parent->data()->history()->isForum()) {
+		const auto forum = _parent->data()->history()->isForum();
+		if (AyuUserpic::ShouldOverrideShape(forum
+			? Ui::PeerUserpicShape::Forum
+			: Ui::PeerUserpicShape::Circle)) {
+			AyuUserpic::PaintShape(p, QRectF(rect));
+		} else if (forum) {
 			const auto radius = int(std::min(width(), height())
 				* Ui::ForumUserpicRadiusMultiplier());
 			p.drawRoundedRect(rect, radius, radius);
@@ -1128,7 +1130,8 @@ bool Photo::dataLoaded() const {
 }
 
 bool Photo::needInfoDisplay() const {
-	if (AyuFeatures::MessageShot::ignoreRender(AyuFeatures::MessageShot::RenderPart::Date)) {
+	if (AyuFeatures::MessageShot::ignoreRender(
+		AyuFeatures::MessageShot::RenderPart::Date)) {
 		return false;
 	}
 
@@ -1214,6 +1217,10 @@ bool Photo::createStreamingObjects() {
 		history()->owner().streaming().sharedDocument(
 			_data,
 			_realParent->fullId())));
+	if (!_streamed->instance.valid()) {
+		stopAnimation();
+		return false;
+	}
 	_streamed->instance.player().updates(
 	) | rpl::on_next_error([=](Update &&update) {
 		handleStreamingUpdate(std::move(update));
@@ -1222,10 +1229,6 @@ bool Photo::createStreamingObjects() {
 	}, _streamed->instance.lifetime());
 	if (_streamed->instance.ready()) {
 		streamingReady(base::duplicate(_streamed->instance.info()));
-	}
-	if (!_streamed->instance.valid()) {
-		stopAnimation();
-		return false;
 	}
 	checkStreamedIsStarted();
 	return true;

@@ -20,6 +20,7 @@ struct ReactionBackgroundCache {
 		int height = 0;
 		int ratio = 0;
 		qreal opacity = 0.;
+		qreal radius = 0.;
 		QImage caps;
 		QColor middle;
 	};

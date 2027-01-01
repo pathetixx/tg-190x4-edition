@@ -12,12 +12,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "boxes/compose_ai_box.h"
 #include "boxes/compose_ai_box_chat_style.h"
-#include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
 #include "history/view/controls/history_view_compose_ai_tooltip.h"
 #include "lang/lang_keys.h"
 #include "main/session/session_show.h"
 #include "main/main_session.h"
+#include "menu/menu_send.h"
 #include "mtproto/mtproto_response.h"
 #include "ui/controls/compose_ai_button_factory.h"
 #include "ui/controls/send_button.h"
@@ -27,6 +27,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/themes/window_theme.h"
 
 #include "styles/palette.h"
+
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "chat_helpers/message_field.h"
+#include "data/data_user.h"
+
 
 namespace HistoryView::Controls {
 namespace {
@@ -81,7 +87,11 @@ void ComposeAiRewrite::setPeer(PeerData *peer) {
 	}
 	rpl::combine(
 		_session->api().aiComposeStyles().value(peer),
-		Data::AmPremiumValue(_session)
+		_session->user()->flagsValue(
+		) | rpl::map([](const UserData::Flags::Change &change) {
+			// AyuGram: local premium doesn't work for server-side styles.
+			return bool(change.value & UserDataFlag::Premium);
+		}) | rpl::distinct_until_changed()
 	) | rpl::on_next([=](
 			const std::optional<Data::AiComposeStyle> &style,
 			bool premium) {
@@ -96,7 +106,10 @@ void ComposeAiRewrite::refresh() {
 
 bool ComposeAiRewrite::starsShown() const {
 	using Type = Ui::SendButton::Type;
-	if (_state != State::Idle || !_styled || _field->isHidden()) {
+	if (_state != State::Idle
+		|| !_styled
+		|| _appliedFromEditor
+		|| _field->isHidden()) {
 		return false;
 	}
 	const auto type = _button->type();
@@ -110,8 +123,10 @@ bool ComposeAiRewrite::intercept(ComposeAiRewriteRequest &&request) {
 		return false;
 	} else if (cancelActive()) {
 		return true;
-	} else if (!_peer
-		|| !_session->premium()
+	} else if (_appliedFromEditor
+		|| request.options.skipAiRewrite
+		|| !_peer
+		|| !_styled
 		|| !_eligible()
 		|| !RewritableText(request.text.text)) {
 		return false;
@@ -177,11 +192,12 @@ bool ComposeAiRewrite::cancelActive() {
 	return true;
 }
 
-void ComposeAiRewrite::cancel() {
+void ComposeAiRewrite::cancel(bool restoreOriginal) {
 	if (_state == State::Idle) {
 		return;
 	}
-	const auto restore = _resultApplied
+	const auto restore = restoreOriginal
+		&& _resultApplied
 		&& (_applied != _original)
 		&& (_field->getTextWithTags() == _applied);
 	auto original = base::take(_original);
@@ -201,15 +217,45 @@ void ComposeAiRewrite::sendStashed(FnMut<void()> send) {
 	}
 }
 
+void ComposeAiRewrite::applyFromEditor(const TextWithEntities &result) {
+	setAppliedFromEditor(true);
+	cancel(false);
+	_applying = true;
+	_apply({
+		result.text,
+		TextUtilities::ConvertEntitiesToTextTags(result.entities),
+	});
+	_applying = false;
+}
+
+void ComposeAiRewrite::setAppliedFromEditor(bool applied) {
+	if (_appliedFromEditor == applied) {
+		return;
+	}
+	_appliedFromEditor = applied;
+	refresh();
+}
+
+void ComposeAiRewrite::clearAppliedFromEditor() {
+	if (!_applying) {
+		_appliedFromEditor = false;
+	}
+}
+
+bool ComposeAiRewrite::appliedFromEditor() const {
+	return _appliedFromEditor;
+}
+
 SendMenu::AiComposeState ComposeAiRewrite::menuState() const {
 	using AiState = SendMenu::AiComposeState;
 	if (!_peer
 		|| _field->isHidden()
-		|| !_menuEligible()
-		|| !Ui::CanComposeWithAi(_session, _field)) {
+		|| !_menuEligible()) {
 		return AiState::None;
-	} else if (_styled) {
+	} else if (_styled && HasSendText(_field)) {
 		return AiState::AutoRewrite;
+	} else if (!Ui::CanComposeWithAi(_session, _field)) {
+		return AiState::None;
 	}
 	const auto limit = Data::PremiumLimits(_session).messageLengthCurrent();
 	return (_field->getLastText().size() <= limit)
@@ -217,21 +263,30 @@ SendMenu::AiComposeState ComposeAiRewrite::menuState() const {
 		: AiState::None;
 }
 
-void ComposeAiRewrite::handleMenuAction(
+bool ComposeAiRewrite::handleMenuAction(
+		const SendMenu::Action &action,
 		const SendMenu::Details &details,
 		not_null<QWidget*> tooltipParent,
 		Fn<void()> showBox) {
 	using AiState = SendMenu::AiComposeState;
+	const auto asWritten = action.options.skipAiRewrite;
+	if (!asWritten && (action.type != SendMenu::ActionType::AiCompose)) {
+		return false;
+	}
 	const auto state = details.aiCompose;
 	if (!_peer
 		|| (_peer->id.value != details.barePeerId)
 		|| (state != menuState())) {
-		return;
+		return true;
+	} else if (asWritten) {
+		cancel(false);
+		return false;
 	} else if (state == AiState::Available) {
 		showBox();
 	} else if (state == AiState::AutoRewrite) {
 		turnOffStyle(tooltipParent);
 	}
+	return true;
 }
 
 void ComposeAiRewrite::turnOffStyle(not_null<QWidget*> tooltipParent) {
@@ -243,14 +298,18 @@ void ComposeAiRewrite::turnOffStyle(not_null<QWidget*> tooltipParent) {
 			if (!current || (_peer != peer) || _button->isHidden()) {
 				return;
 			}
+			auto text = tr::lng_ai_compose_auto_rewrite_off(
+				tr::now,
+				tr::bold);
+			const auto &settings = AyuSettings::getInstance();
+			if (settings.showAiEditorButtonInMessageField()) {
+				text.append('\n').append(
+					tr::lng_ai_compose_auto_rewrite_off_about(tr::now));
+			}
 			_tooltip = ShowComposeTooltip(
 				tooltipParent,
 				_button,
-				tr::lng_ai_compose_auto_rewrite_off(
-					tr::now,
-					tr::bold
-				).append('\n').append(
-					tr::lng_ai_compose_auto_rewrite_off_about(tr::now)));
+				std::move(text));
 		}),
 		crl::guard(this, [=](const MTP::Error &error, bool current) {
 			if (current && (_peer == peer)) {

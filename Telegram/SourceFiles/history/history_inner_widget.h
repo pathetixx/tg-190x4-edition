@@ -56,6 +56,7 @@ class ReadMetricsTracker;
 struct PinnedId;
 struct SelectedQuote;
 class AboutView;
+class BotThreadButton;
 } // namespace HistoryView
 
 namespace HistoryView::Reactions {
@@ -147,7 +148,9 @@ public:
 	QAccessible::Role accessibilityChildSubItemRole() const override;
 	QString accessibilityChildSubItemName(
 		int row, int column) const override;
-	QString accessibilityChildSubItemValue(
+	QString accessibilityChildSubItemDescription(
+		int row, int column) const override;
+	QString accessibilityChildSubItemIdentifier(
 		int row, int column) const override;
 	bool accessibilityChildSupportsActions(int index) const override;
 	quintptr accessibilityChildIdentity(int index) const override;
@@ -275,6 +278,7 @@ public:
 	[[nodiscard]] int itemTop(const HistoryItem *item) const;
 	[[nodiscard]] int itemTop(const Element *view) const;
 	[[nodiscard]] Element *viewByItem(const HistoryItem *item) const;
+	[[nodiscard]] QRect elementViewport(not_null<const Element*> view) const;
 	bool scrollToElementLocalY(
 		not_null<const Element*> view,
 		int localTop);
@@ -341,6 +345,8 @@ private:
 	void applyAccessibilityFocus(int index, bool announceAlways);
 	[[nodiscard]] auto computeActiveColumns(int row) const
 		-> const std::vector<HistoryView::MessageSubItem> &;
+	[[nodiscard]] auto accessibilitySubItemAt(int row, int column) const
+		-> std::optional<HistoryView::MessageSubItem>;
 
 	void onTouchSelect();
 	void onTouchScrollTimer();
@@ -572,6 +578,7 @@ private:
 		const HistoryView::TextState &replyState) const
 	-> HistoryView::ReplyButton::ButtonParameters;
 	void toggleFavoriteReaction(not_null<Element*> view) const;
+	void forceClicked(QPoint globalPosition);
 	void reactionChosen(const ChosenReaction &reaction);
 
 	void setupSharingDisallowed();
@@ -614,7 +621,6 @@ private:
 	std::shared_ptr<Ui::ChatTheme> _theme;
 
 	History *_migrated = nullptr;
-	HistoryView::ElementDelegate *_migratedElementDelegate = nullptr;
 	int _contentWidth = 0;
 	int _historyMarginTop = 0;
 	int _historyMarginBottom = 0;
@@ -634,6 +640,7 @@ private:
 	int _prependAnchorDateHeight = 0;
 
 	std::unique_ptr<HistoryView::AboutView> _aboutView;
+	std::unique_ptr<HistoryView::BotThreadButton> _botThreadButton;
 	std::unique_ptr<HistoryView::EmptyPainter> _emptyPainter;
 	std::unique_ptr<HistoryView::TranslateTracker> _translateTracker;
 	std::unique_ptr<HistoryView::ReadMetricsTracker> _readMetricsTracker;

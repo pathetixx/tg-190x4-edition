@@ -6,16 +6,16 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
-#include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
+#include "ui/rp_widget.h"
 
-class ImageView : public Ui::RpWidget
-{
+class ImageView : public Ui::RpWidget {
 public:
 	ImageView(QWidget *parent);
 
 	void setImage(const QImage &image);
-	QImage getImage() const;
+	[[nodiscard]] QImage getImage() const;
+	void setBackground(Fn<QImage(QSize)> render);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -29,6 +29,8 @@ private:
 	QImage baseImage;
 	QImage prevDiffImage;
 	QImage newDiffImage;
+	Fn<QImage(QSize)> renderBackground;
+	QImage backgroundCache;
 
 	Ui::Animations::Simple animation;
 

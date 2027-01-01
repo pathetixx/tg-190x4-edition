@@ -1121,8 +1121,13 @@ void PaintRow(
 		const auto ripple = ResolveQuickActionBg(quick->label);
 		const auto size = st::dialogsQuickActionRippleSize;
 		const auto x = geometry.width() - size;
-		quick->ripple->paint(p, x, 0, size, &ripple->c);
-		quick->rippleFg->paint(p, x, 0, size, &st::premiumButtonFg->c);
+		quick->ripple->paint(p, x, 0, geometry.width(), &ripple->c);
+		quick->rippleFg->paint(
+			p,
+			x,
+			0,
+			geometry.width(),
+			&st::premiumButtonFg->c);
 		if (quick->ripple->empty()) {
 			quick->ripple.reset();
 		}
@@ -1189,7 +1194,10 @@ void RowPainter::Paint(
 	const auto thread = row->thread();
 	const auto sublist = row->sublist();
 	const auto peer = history ? history->peer.get() : nullptr;
-	const auto badgesState = entry->chatListBadgesState();
+	const auto cleared = entry->pendingClear();
+	const auto badgesState = cleared
+		? BadgesState()
+		: entry->chatListBadgesState();
 	entry->chatListPreloadData(); // Allow chat list message resolve.
 	const auto canonicalItem = entry->chatListMessage();
 	const auto item = history
@@ -1215,7 +1223,7 @@ void RowPainter::Paint(
 	const auto displayDate = [&]() -> TimeId {
 		const auto itemDate = item ? item->date() : TimeId(0);
 		const auto draftDate = cloudDraft ? cloudDraft->date : TimeId(0);
-		const auto hintDate = history
+		const auto hintDate = (history && !cleared)
 			? history->topMessageHintDate()
 			: TimeId(0);
 		return std::max({ itemDate, draftDate, hintDate });
@@ -1339,14 +1347,14 @@ void RowPainter::Paint(
 	const auto history = topic ? nullptr : item->history().get();
 	const auto entry = topic ? (Entry*)topic : (Entry*)history;
 	auto cloudDraft = nullptr;
-	const auto from = [&] {
+	const auto from = [&]() -> PeerData* {
 		const auto in = row->searchInChat();
 		if (topic && (in.topic() != topic)) {
-			return (PeerData*)nullptr;
+			return nullptr;
 		} else if (in && !itemIsFiltered) {
 			return item->displayFrom();
 		} else if (!history) {
-			return (PeerData*)nullptr;
+			return nullptr;
 		}
 		return history->peer->migrateTo()
 			? history->peer->migrateTo()

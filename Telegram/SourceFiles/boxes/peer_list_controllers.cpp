@@ -53,10 +53,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 #include "styles/style_premium.h"
 
-// AyuGram includes
-#include "styles/style_ayu_icons.h"
-
-
 namespace {
 
 constexpr auto kSortByOnlineThrottle = 3 * crl::time(1000);
@@ -737,6 +733,10 @@ void ContactsBoxController::rebuildRows() {
 		return count;
 	};
 	appendList(session().data().contactsList());
+	refreshContactRows();
+}
+
+void ContactsBoxController::refreshContactRows() {
 	checkForEmptyRows();
 	sort();
 	delegate()->peerListRefreshRows();

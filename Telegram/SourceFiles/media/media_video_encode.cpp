@@ -32,6 +32,8 @@ namespace {
 using namespace FFmpeg;
 
 constexpr auto kVideoTimeBase = AVRational{ 1, 1'000'000 };
+constexpr auto kRoundVideoFrameRate = 30;
+constexpr auto kRoundVideoBitrate = 1024 * 1024;
 constexpr auto kMinBitrate = 600'000;
 constexpr auto kMaxBitrate = 6'800'000;
 constexpr auto kWebmStickerCrf = 28;
@@ -54,13 +56,17 @@ constexpr auto kSkippedFrameSide = 2;
 
 // MAX_FRAME_RATE in openh264, a faster source overshoots by the ratio.
 constexpr auto kRateControlFps = 60.;
+constexpr auto kStaticFrameBytes = 64.;
+constexpr auto kBakedBitrateFactor = 4.;
 
 // Measured: silence costs this much of the nominal 64 kbps.
-constexpr auto kSilentAudioBitrate = 7'000;
+constexpr auto kSilentAudioBitrate = 1'600;
 
 // Measured mp4 overhead: fixed boxes plus per-sample tables.
-constexpr auto kContainerBytes = 2'000;
-constexpr auto kContainerBytesPerVideoFrame = 12;
+constexpr auto kContainerBytes = 850;
+constexpr auto kAudioTrackBytes = 650;
+constexpr auto kContainerBytesPerCopiedFrame = 16;
+constexpr auto kContainerBytesPerVideoFrame = 10;
 constexpr auto kContainerBytesPerAudioFrame = 10;
 constexpr auto kAudioFrameSamples = 1'024;
 
@@ -160,7 +166,8 @@ struct ColorDescription {
 		ColorDescription color,
 		AVPixelFormat pixelFormat,
 		float64 avgFps,
-		Fn<bool(not_null<AVCodecContext*>)> setup) {
+		Fn<bool(not_null<AVCodecContext*>)> setup,
+		bool roundVideo = false) {
 	const auto stream = avformat_new_stream(output, encoderCodec);
 	if (!stream) {
 		LogError(u"avformat_new_stream"_q, u"video"_q);
@@ -175,22 +182,26 @@ struct ColorDescription {
 	encoder->codec_type = AVMEDIA_TYPE_VIDEO;
 	encoder->width = size.width();
 	encoder->height = size.height();
-	const auto rate = SanitizedFps(fps);
-	encoder->time_base = kVideoTimeBase;
-	// Without this libopenh264 reads time base and caps at 60 fps.
-	encoder->framerate = av_d2q(rate, 1000000);
-	encoder->pix_fmt = pixelFormat;
-	encoder->bit_rate = bitrate;
-	encoder->gop_size = int(base::SafeRound(rate));
-	encoder->color_range = color.range;
-	encoder->color_primaries = color.primaries;
-	encoder->color_trc = color.transfer;
-	encoder->colorspace = color.space;
-	if (setup && !setup(encoder.get())) {
-		return {};
-	}
-	if (output->oformat->flags & AVFMT_GLOBALHEADER) {
-		encoder->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+	if (roundVideo) {
+		SetupRoundVideoEncoder(encoder.get());
+	} else {
+		const auto rate = SanitizedFps(fps);
+		encoder->time_base = kVideoTimeBase;
+		// Without this libopenh264 reads time base and caps at 60 fps.
+		encoder->framerate = av_d2q(rate, 1000000);
+		encoder->pix_fmt = pixelFormat;
+		encoder->bit_rate = bitrate;
+		encoder->gop_size = int(base::SafeRound(rate));
+		encoder->color_range = color.range;
+		encoder->color_primaries = color.primaries;
+		encoder->color_trc = color.transfer;
+		encoder->colorspace = color.space;
+		if (setup && !setup(encoder.get())) {
+			return {};
+		}
+		if (output->oformat->flags & AVFMT_GLOBALHEADER) {
+			encoder->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+		}
 	}
 	auto error = AvErrorWrap(avcodec_open2(
 		encoder.get(),
@@ -219,7 +230,8 @@ struct ColorDescription {
 		QSize size,
 		int64 bitrate,
 		float64 fps,
-		ColorDescription color) {
+		ColorDescription color,
+		bool roundVideo = false) {
 	auto encoderCodec = avcodec_find_encoder_by_name("libopenh264");
 	if (!encoderCodec) {
 		encoderCodec = avcodec_find_encoder(AV_CODEC_ID_H264);
@@ -237,7 +249,8 @@ struct ColorDescription {
 		color,
 		AV_PIX_FMT_YUV420P,
 		0.,
-		nullptr);
+		nullptr,
+		roundVideo);
 }
 
 [[nodiscard]] bool SetupVp9StickerOptions(
@@ -356,6 +369,13 @@ struct ColorDescription {
 
 	auto options = (AVDictionary*)nullptr;
 	av_dict_set(&options, "movflags", "faststart", 0);
+	if (const auto brand = av_dict_get(
+			input->metadata,
+			"major_brand",
+			nullptr,
+			0)) {
+		av_dict_set(&options, "brand", brand->value, 0);
+	}
 	const auto header = AvErrorWrap(avformat_write_header(output, &options));
 	av_dict_free(&options);
 	if (header) {
@@ -477,6 +497,7 @@ public:
 		AVSampleFormat format,
 		int rate);
 	[[nodiscard]] bool mixInto(AVFrame *frame, int64 pts);
+	[[nodiscard]] bool mixed() const;
 
 private:
 	[[nodiscard]] bool decodeMore();
@@ -511,6 +532,7 @@ private:
 	bool _eof = false;
 	bool _flushed = false;
 	bool _skipSeeded = false;
+	bool _mixed = false;
 
 };
 
@@ -896,6 +918,7 @@ bool MusicMixer::mixInto(AVFrame *frame, int64 pts) {
 		return false;
 	}
 	_consumed += take;
+	_mixed = true;
 	const auto offset = int(from - pts);
 	const auto channels = std::min(
 		_layout.nb_channels,
@@ -910,6 +933,10 @@ bool MusicMixer::mixInto(AVFrame *frame, int64 pts) {
 		}
 	}
 	return true;
+}
+
+bool MusicMixer::mixed() const {
+	return _mixed;
 }
 
 class AudioTranscoder final {
@@ -1195,6 +1222,7 @@ public:
 		not_null<AVFormatContext*> output,
 		crl::time position);
 	[[nodiscard]] bool finish(not_null<AVFormatContext*> output);
+	[[nodiscard]] bool mixedMusic() const;
 
 private:
 	CodecPointer _encoder;
@@ -1311,6 +1339,10 @@ bool SilentAudioWriter::writeUntil(
 
 bool SilentAudioWriter::finish(not_null<AVFormatContext*> output) {
 	return EncodeAndWrite(_encoder.get(), _stream, output, nullptr);
+}
+
+bool SilentAudioWriter::mixedMusic() const {
+	return ranges::any_of(_music, &MusicMixer::mixed);
 }
 
 [[nodiscard]] QSize EntityFrameSize(const AnimatedEntity &entity) {
@@ -1833,6 +1865,45 @@ struct GeometryPlan {
 	return image;
 }
 
+[[nodiscard]] FormatPointer OpenVideoInput(
+		const QString &path,
+		const QByteArray &bytes,
+		ReadFileWrap &fileWrap,
+		ReadBytesWrap &bytesWrap,
+		FormatSettings settings = {}) {
+	if (!bytes.isEmpty()) {
+		bytesWrap = ReadBytesWrap{
+			.size = int64(bytes.size()),
+			.data = reinterpret_cast<const uchar*>(bytes.constData()),
+		};
+		return MakeFormatPointer(
+			&bytesWrap,
+			&ReadBytesWrap::Read,
+			nullptr,
+			&ReadBytesWrap::Seek,
+			settings);
+	}
+	fileWrap.file.setFileName(path);
+	if (!fileWrap.file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	return MakeFormatPointer(
+		&fileWrap,
+		&ReadFileWrap::Read,
+		nullptr,
+		&ReadFileWrap::Seek,
+		settings);
+}
+
+// Container duration may include an audio tail past the last picture.
+[[nodiscard]] crl::time VideoDuration(
+		not_null<const AVStream*> stream,
+		crl::time fallback) {
+	return (stream->duration > 0)
+		? PtsToTime(stream->duration, stream->time_base)
+		: fallback;
+}
+
 } // namespace
 
 int64 MaxTranscodeSourceSize() {
@@ -1855,22 +1926,15 @@ QSize DownscaledSize(QSize original, int targetShorterSide) {
 		std::max(EvenDown(int(base::SafeRound(height * scale))), 2));
 }
 
-SourceInfo ProbeSource(const QString &path) {
+SourceInfo ProbeSource(const QString &path, const QByteArray &bytes) {
 	auto result = SourceInfo();
-	result.fileSize = QFileInfo(path).size();
+	result.fileSize = bytes.isEmpty() ? QFileInfo(path).size() : bytes.size();
 	if (result.fileSize <= 0) {
 		return result;
 	}
-	auto wrap = ReadFileWrap();
-	wrap.file.setFileName(path);
-	if (!wrap.file.open(QIODevice::ReadOnly)) {
-		return result;
-	}
-	auto input = MakeFormatPointer(
-		&wrap,
-		&ReadFileWrap::Read,
-		nullptr,
-		&ReadFileWrap::Seek);
+	auto fileWrap = ReadFileWrap();
+	auto bytesWrap = ReadBytesWrap();
+	auto input = OpenVideoInput(path, bytes, fileWrap, bytesWrap);
 	if (!input) {
 		return result;
 	} else if (AvErrorWrap(avformat_find_stream_info(input.get(), nullptr))) {
@@ -1897,6 +1961,7 @@ SourceInfo ProbeSource(const QString &path) {
 	result.duration = (input->duration > 0)
 		? PtsToTime(input->duration, kUniversalTimeBase)
 		: crl::time(0);
+	result.videoDuration = VideoDuration(videoStream, result.duration);
 	const auto guessed = av_guess_frame_rate(
 		input.get(),
 		videoStream,
@@ -2041,10 +2106,14 @@ int64 EstimateTranscodedSize(
 	const auto limiting = (source.fpsLimit > 0.)
 		&& (info.fps > source.fpsLimit * 1.05);
 	const auto fps = SanitizedFps(limiting ? source.fpsLimit : info.fps);
-	const auto total = info.duration;
+	const auto total = info.videoDuration
+		? info.videoDuration
+		: info.duration;
 	const auto trimmed = (source.from > 0)
 		|| ((source.till > 0) && (!total || source.till < total));
-	const auto span = TranscodedDuration(source, total);
+	const auto span = TranscodedDuration(
+		source,
+		(source.removeAudio || !info.duration) ? total : info.duration);
 	if (span <= 0) {
 		return 0;
 	}
@@ -2062,12 +2131,27 @@ int64 EstimateTranscodedSize(
 		if (copyVideo) {
 			return float64(info.videoBitrate);
 		}
-		const auto wanted = int64(TargetBitrate(target, fps));
-		// Quality mode never spends much more than the source did.
-		const auto bitrate = (info.videoBitrate > 0)
-			? std::min(wanted, info.videoBitrate)
-			: wanted;
-		return bitrate * std::min(kRateControlFps / fps, 1.);
+		const auto wanted = TargetBitrate(target, fps);
+		const auto overshoot = std::max(fps / kRateControlFps, 1.);
+		if (info.videoBitrate <= 0) {
+			return wanted * overshoot;
+		} else if (!plan.bake) {
+			return std::min(int64(wanted), info.videoBitrate) * overshoot;
+		}
+		// Baking lifts the bitrate cap, but static clips stay small.
+		const auto frameBytes = info.videoBitrate / (8. * fps);
+		const auto activity = std::clamp(
+			frameBytes / kStaticFrameBytes - 1.,
+			0.,
+			1.);
+		const auto scale = std::sqrt(
+			(float64(target.width()) * target.height())
+			/ (float64(info.coded.width()) * info.coded.height()));
+		const auto factor = std::lerp(
+			1.,
+			kBakedBitrateFactor * scale,
+			activity);
+		return std::min(wanted * overshoot, info.videoBitrate * factor);
 	}();
 	const auto silent = !source.removeAudio
 		&& !info.hasAudio
@@ -2081,10 +2165,14 @@ int64 EstimateTranscodedSize(
 		return kAudioBitratePerChannel
 			* std::clamp(info.audioChannels, 1, 2);
 	}();
+	const auto frameOverhead = copyVideo
+		? kContainerBytesPerCopiedFrame
+		: kContainerBytesPerVideoFrame;
 	const auto container = kContainerBytes
-		+ kContainerBytesPerVideoFrame * seconds * fps
-		+ ((audioBitrate > 0. && !silent)
-			? (kContainerBytesPerAudioFrame
+		+ frameOverhead * seconds * fps
+		+ ((audioBitrate > 0.)
+			? (kAudioTrackBytes
+				+ kContainerBytesPerAudioFrame
 				* seconds
 				* kAudioFrequency
 				/ kAudioFrameSamples)
@@ -2109,8 +2197,11 @@ struct TranscodeAttempt {
 
 // Range was measured in the edit list timeline, so it is dropped with it.
 [[nodiscard]] ReadPlan SampleTablePlan(VideoSource source) {
-	source.from = 0;
-	source.till = 0;
+	if (source.mode != VideoSource::Mode::RoundVideoPrefix
+		&& source.mode != VideoSource::Mode::RoundVideoSend) {
+		source.from = 0;
+		source.till = 0;
+	}
 	return {
 		.source = std::move(source),
 		.ignoreEditList = true,
@@ -2132,31 +2223,14 @@ struct TranscodeAttempt {
 		return {};
 	}
 
-	auto inBytesWrap = ReadBytesWrap{
-		.size = int64(source.bytes.size()),
-		.data = reinterpret_cast<const uchar*>(source.bytes.constData()),
-	};
+	auto inBytesWrap = ReadBytesWrap();
 	auto inFileWrap = ReadFileWrap();
-	auto input = FormatPointer();
-	if (!source.bytes.isEmpty()) {
-		input = MakeFormatPointer(
-			&inBytesWrap,
-			&ReadBytesWrap::Read,
-			nullptr,
-			&ReadBytesWrap::Seek,
-			{ .ignoreEditList = readPlan.ignoreEditList });
-	} else {
-		inFileWrap.file.setFileName(source.path);
-		if (!inFileWrap.file.open(QIODevice::ReadOnly)) {
-			return {};
-		}
-		input = MakeFormatPointer(
-			&inFileWrap,
-			&ReadFileWrap::Read,
-			nullptr,
-			&ReadFileWrap::Seek,
-			{ .ignoreEditList = readPlan.ignoreEditList });
-	}
+	auto input = OpenVideoInput(
+		source.path,
+		source.bytes,
+		inFileWrap,
+		inBytesWrap,
+		{ .ignoreEditList = readPlan.ignoreEditList });
 	if (!input) {
 		return {};
 	}
@@ -2178,6 +2252,8 @@ struct TranscodeAttempt {
 		return {};
 	}
 	const auto webm = (source.mode == VideoSource::Mode::WebmSticker);
+	const auto roundVideo
+		= (source.mode == VideoSource::Mode::RoundVideoPrefix);
 	const auto audioId = (source.removeAudio || webm)
 		? -1
 		: av_find_best_stream(
@@ -2219,15 +2295,15 @@ struct TranscodeAttempt {
 		? PtsToTime(input->duration, kUniversalTimeBase)
 		: crl::time(0);
 
-	// Container duration counts audio tail, editor timeline does not.
-	const auto shownDuration = (inVideoStream->duration != AV_NOPTS_VALUE)
-		? PtsToTime(inVideoStream->duration, inVideoStream->time_base)
-		: totalDuration;
+	const auto shownDuration = VideoDuration(inVideoStream, totalDuration);
 
 	const auto from = std::max(source.from, crl::time(0));
 	const auto till = (source.till > from) ? source.till : crl::time(0);
-	const auto trimmed = (from > 0)
+	const auto trimmed = roundVideo
+		|| (from > 0)
 		|| (till > 0 && (!shownDuration || till < shownDuration));
+	const auto audioTrimmed = trimmed
+		|| (source.mode == VideoSource::Mode::RoundVideoSend);
 	if (oversized && !trimmed) {
 		return {};
 	}
@@ -2235,16 +2311,32 @@ struct TranscodeAttempt {
 		? (till - from)
 		: ((totalDuration > from) ? (totalDuration - from) : crl::time(0));
 
+	// A left trim alone ends the sound where the pictures end.
+	const auto delay = (inVideoStream->duration > 0
+		&& inVideoStream->start_time > 0)
+		? PtsToTime(inVideoStream->start_time, inVideoStream->time_base)
+		: crl::time(0);
+	const auto soundTill = till ? till : (shownDuration + delay);
+
 	// Only the audio track changes, so the frames are remuxed untouched
 	// instead of being decoded and encoded again at a quality loss.
 	const auto videoCodecId = inVideoStream->codecpar->codec_id;
+	const auto firstVideo = avformat_index_get_entry(inVideoStream, 0);
 	const auto copyVideo = !webm
 		&& !plan.bake
-		&& !trimmed
+		&& (roundVideo
+			? (!from
+				&& firstVideo
+				&& (firstVideo->flags & AVINDEX_KEYFRAME)
+				&& !inVideoStream->codecpar->video_delay)
+			: !trimmed)
 		&& !limiting
 		&& (plan.target == coded)
 		&& ((videoCodecId == AV_CODEC_ID_H264)
 			|| (videoCodecId == AV_CODEC_ID_HEVC));
+
+	const auto roundSend = (source.mode == VideoSource::Mode::RoundVideoSend);
+	const auto roundTimeBase = roundVideo || roundSend;
 
 	auto decoder = CodecPointer();
 	if (!copyVideo) {
@@ -2327,12 +2419,25 @@ struct TranscodeAttempt {
 			: kWebmStickerCrf;
 		auto video = webm
 			? CreateVp9WebmEncoder(output.get(), target, color, crf, fps)
-			: CreateH264Encoder(output.get(), target, bitrate, fps, color);
+			: CreateH264Encoder(
+				output.get(),
+				target,
+				bitrate,
+				fps,
+				color,
+				roundVideo);
 		if (!video.codec) {
 			return {};
 		}
 		outVideoStream = video.stream;
 		encoder = std::move(video.codec);
+		if (roundTimeBase) {
+			// Takes are appended and shapes are timed in this time base.
+			outVideoStream->time_base = inVideoStream->time_base;
+		}
+		if (!webm) {
+			outVideoStream->avg_frame_rate = encoder->framerate;
+		}
 		if (!plan.bake) {
 			CopyDisplayMatrix(inVideoStream, outVideoStream);
 		}
@@ -2409,7 +2514,8 @@ struct TranscodeAttempt {
 	auto fromRgb = SwscalePointer();
 	auto encodeFrame = MakeFramePointer();
 	auto decodedFrame = MakeFramePointer();
-	if (!encodeFrame || !decodedFrame) {
+	auto heldFrame = MakeFramePointer();
+	if (!encodeFrame || !decodedFrame || !heldFrame) {
 		return {};
 	}
 	encodeFrame->format = webm ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
@@ -2441,6 +2547,7 @@ struct TranscodeAttempt {
 	auto lastMuxedDts = int64(AV_NOPTS_VALUE);
 	auto lastEmittedOut = crl::time(-1);
 	auto emitted = 0;
+	auto audioMuxed = false;
 	auto failed = false;
 	auto reachedEnd = false;
 	auto cover = QImage();
@@ -2468,28 +2575,40 @@ struct TranscodeAttempt {
 			auto got = AvErrorWrap(avcodec_receive_frame(
 				decoder.get(),
 				decodedFrame.get()));
-			if (got.code() == AVERROR(EAGAIN) || got.code() == AVERROR_EOF) {
+			const auto flushed = (got.code() == AVERROR_EOF);
+			if (got.code() == AVERROR(EAGAIN) || (flushed && !roundVideo)) {
 				return true;
-			} else if (got) {
+			} else if (got && !flushed) {
 				LogError(u"avcodec_receive_frame"_q, got);
 				failed = true;
 				return false;
 			}
 
-			const auto raw = (decodedFrame->best_effort_timestamp
+			auto raw = (decodedFrame->best_effort_timestamp
 				!= AV_NOPTS_VALUE)
 				? decodedFrame->best_effort_timestamp
 				: decodedFrame->pts;
-			const auto position = (raw != AV_NOPTS_VALUE)
+			auto position = (raw != AV_NOPTS_VALUE)
 				? PtsToTime(raw, inVideoStream->time_base)
 				: crl::time(-1);
-			if (position >= 0) {
-				if (position < from) {
-					continue;
-				} else if (till && position >= till) {
-					reachedEnd = true;
+			if (flushed || (till && position >= till)) {
+				reachedEnd = true;
+				if (emitted
+					|| !FrameHasData(heldFrame.get())
+					|| (flushed && inVideoStream->duration <= videoOrigin)) {
 					return true;
 				}
+				std::swap(decodedFrame, heldFrame);
+				raw = videoOrigin;
+				position = from;
+			} else if (position >= 0 && position < from) {
+				if (roundVideo) {
+					std::swap(decodedFrame, heldFrame);
+				}
+				continue;
+			} else if (position < 0 && roundVideo) {
+				failed = true;
+				return false;
 			}
 			const auto outPosition = (position >= 0)
 				? (position - from)
@@ -2593,6 +2712,10 @@ struct TranscodeAttempt {
 					inVideoStream->time_base,
 					encoder->time_base)
 				: (lastVideoPts + 1);
+			if (roundTimeBase && !emitted && outPosition >= 0) {
+				// MP4 edit lists store the first delay in whole milliseconds.
+				pts = TimeToPts(outPosition, encoder->time_base);
+			}
 			if (pts <= lastVideoPts) {
 				pts = lastVideoPts + 1;
 			}
@@ -2632,7 +2755,8 @@ struct TranscodeAttempt {
 		}
 	};
 
-	while (!reachedEnd) {
+	// Audio still in range can be muxed after the first picture past it.
+	while (!reachedEnd || roundVideo) {
 		auto read = AvErrorWrap(av_read_frame(input.get(), packet));
 		if (read.code() == AVERROR_EOF) {
 			break;
@@ -2645,7 +2769,16 @@ struct TranscodeAttempt {
 		});
 
 		if (packet->stream_index == videoId) {
-			if (copyVideo) {
+			if (reachedEnd) {
+				continue;
+			} else if (copyVideo) {
+				if ((roundVideo || roundSend)
+					&& till
+					&& (PtsToTime(packet->pts, inVideoStream->time_base)
+						>= till)) {
+					reachedEnd = roundVideo;
+					continue;
+				}
 				av_packet_rescale_ts(
 					packet,
 					inVideoStream->time_base,
@@ -2700,7 +2833,7 @@ struct TranscodeAttempt {
 				return {};
 			}
 		} else if (packet->stream_index == audioId) {
-			if (trimmed) {
+			if (audioTrimmed) {
 				const auto stamp = (packet->pts != AV_NOPTS_VALUE)
 					? packet->pts
 					: packet->dts;
@@ -2708,9 +2841,11 @@ struct TranscodeAttempt {
 					const auto at = PtsToTime(
 						stamp,
 						inAudioStream->time_base);
-					if (at < from || (till && at >= till)) {
+					if (at < from || (soundTill && at >= soundTill)) {
 						continue;
 					}
+				} else if (roundVideo) {
+					return {};
 				}
 				if (packet->pts != AV_NOPTS_VALUE) {
 					packet->pts = std::max(
@@ -2741,6 +2876,7 @@ struct TranscodeAttempt {
 					LogError(u"av_interleaved_write_frame"_q, written);
 					return {};
 				}
+				audioMuxed = true;
 			}
 		}
 	}
@@ -2750,7 +2886,7 @@ struct TranscodeAttempt {
 		&& avcodec_send_packet(decoder.get(), nullptr) >= 0) {
 		drainDecoder();
 	}
-	if (failed || !emitted) {
+	if (failed || !emitted || (roundVideo && !audioMuxed)) {
 		return {};
 	}
 	if (!copyVideo && !writeEncoded(nullptr)) {
@@ -2815,6 +2951,13 @@ TranscodeResult TranscodeVideo(
 	return attempt.result;
 }
 
+void SetupRoundVideoEncoder(not_null<AVCodecContext*> encoder) {
+	encoder->time_base = kVideoTimeBase;
+	encoder->framerate = AVRational{ kRoundVideoFrameRate, 1 };
+	encoder->pix_fmt = AV_PIX_FMT_YUV420P;
+	encoder->bit_rate = kRoundVideoBitrate;
+}
+
 QSize TranscodedSize(const VideoSource &source, QSize displaySize) {
 	return displaySize.isEmpty()
 		? QSize()
@@ -2869,6 +3012,9 @@ Result Run(Job &&job, Fn<bool(float64)> progress) {
 			auto file = QFile(transcoded.path);
 			if (file.open(QIODevice::ReadOnly)) {
 				result.bytes = file.readAll();
+				if (result.bytes.size() != file.size()) {
+					result.bytes = QByteArray();
+				}
 			}
 			file.close();
 			QFile::remove(transcoded.path);
@@ -2883,6 +3029,45 @@ Result Run(Job &&job, Fn<bool(float64)> progress) {
 			job.bitrate,
 			std::move(progress));
 	});
+}
+
+QByteArray CutMusic(const MusicTrack &track) {
+	const auto duration = track.till - track.from;
+	if (duration <= 0) {
+		return {};
+	}
+	auto result = WriteBytesWrap();
+	auto output = MakeWriteFormatPointer(
+		static_cast<void*>(&result),
+		nullptr,
+		&WriteBytesWrap::Write,
+		&WriteBytesWrap::Seek,
+		"mp4"_q);
+	if (!output) {
+		return {};
+	}
+	av_opt_set(output->priv_data, "brand", "M4A ", 0);
+	auto writer = SilentAudioWriter();
+	if (!writer.init(output.get(), duration, { track })) {
+		return {};
+	}
+	auto error = AvErrorWrap(avformat_write_header(output.get(), nullptr));
+	if (error) {
+		LogError(u"avformat_write_header"_q, error, u"music"_q);
+		return {};
+	}
+	if (!writer.writeUntil(output.get(), duration)
+		|| !writer.finish(output.get())
+		|| !writer.mixedMusic()) {
+		return {};
+	}
+	error = AvErrorWrap(av_write_trailer(output.get()));
+	if (error) {
+		LogError(u"av_write_trailer"_q, error, u"music"_q);
+		return {};
+	}
+	auto faststart = MoveMoovToFrontBytes(result.content);
+	return faststart.isEmpty() ? result.content : faststart;
 }
 
 Result RunWebmSticker(

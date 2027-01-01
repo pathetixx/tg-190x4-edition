@@ -22,7 +22,7 @@ TRIVIAL = ('{', '}', '};', '', 'return;', 'break;', 'continue;')
 # Scope guards are declared once per block, so copies in different functions
 # are expected.
 SCOPE_GUARD = re.compile(r'^auto \w+ = PainterHighQualityEnabler\(\w+\);$')
-CALL_OR_RETURN = re.compile(r'^(?:return\b|\w+(?:->|\.)\w+\()')
+CALL_OR_RETURN = re.compile(r'^(?:return\b|\w+(?:->|\.)\w+\(|[a-z]\w*\(\);$)')
 PARAMETER = re.compile(r'^not_null<[^>]+>\s+\w+,$')
 
 
